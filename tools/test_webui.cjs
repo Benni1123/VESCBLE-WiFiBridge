@@ -77,7 +77,7 @@ for (const [name, code] of [['source', source('app.js')], ['gzip', unpack('app')
 for (const name of ['index', 'heat', 'leds']) {
   test(name + ': gzip retains HTML, inline handlers and valid JavaScript', () => {
     const raw = source(name + '.html'), packed = unpack(name);
-    const markup = text => text.replace(/<(script|style)>[\s\S]*?<\/\1>/g, '<$1></$1>');
+    const markup = text => text.replace(/<(script|style)>[\s\S]*?<\/\1>/gi, '<$1></$1>');
     assert.equal(markup(raw), markup(packed));
     const scripts = [...packed.matchAll(/<script>([\s\S]*?)<\/script>/g)];
     assert.ok(scripts.length);
