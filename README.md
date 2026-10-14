@@ -267,6 +267,14 @@ Required libraries include:
 - NimBLE-Arduino
 - Adafruit NeoPixel
 
+The pre-build step minifies JavaScript and CSS with pinned `rjsmin` and
+`rcssmin` versions, then gzip-compresses all web assets. These Python build
+dependencies are installed automatically into PlatformIO's Python environment
+on first use (internet access is required once). The readable files in `web/`
+remain unchanged; generated `src/*_page_gz.h` files contain only the compact
+assets. No minifier or decompressor runs on the ESP32, and the UI remains
+available offline through the access point.
+
 The project uses a Unity-style source layout. `main.cpp` includes the individual module `.cpp` files while each module remains separated for easier maintenance. Keep the project files together in the `src` directory unless the build configuration explicitly provides matching include paths.
 
 ---

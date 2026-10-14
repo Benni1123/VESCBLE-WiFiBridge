@@ -86,19 +86,13 @@ gid('langBtn').textContent=de()?'EN':'DE';
 
 
 (function(){
-  var s=function(id,en,d){var el=gid(id);if(el)el.textContent=de()?d:en;};
-  s('lbl-hw','Channels','Kanäle');
-  s('btn-hw','Apply hardware','Hardware übernehmen');
   var sb=gid('statusBar'); if(sb && sb.textContent==='Loading...') sb.textContent=de()?'Lädt...':'Loading...';
 })();
 
 
-var vescRx=-1, vescTx=-1;
 function loadStatus(){
   fetch('/api/info').then(function(r){return r.json();}).then(function(d){
     gid('statusBar').textContent=d.mode==='ap'&&!d.ssid?'AP: '+d.ip:'WiFi: '+d.ssid+' ('+d.ip+')';
-    if(d.rx_pin!==undefined) vescRx=parseInt(d.rx_pin);
-    if(d.tx_pin!==undefined) vescTx=parseInt(d.tx_pin);
     eggOff = (d.egg === false);
     eggArm(d.ble_name);
     var big=(d.ble_name==='BLE');
@@ -145,24 +139,17 @@ function load(){
   });
 }
 
-function render(){ renderHw(); renderControls(); updateBigOff(); }
+function render(){ renderControls(); updateBigOff(); }
 
 // ── Ein-/Ausklappbare Abschnitte ────────────────────────────────────────────
 // Der Zustand liegt nur im Browser (localStorage), nicht auf dem ESP.
 var secOpen={};
-// Ist mindestens ein Kanal mit GPIO eingerichtet?
-function hwConfigured(){
-  if(!cfg||!cfg.channels)return false;
-  for(var i=0;i<cfg.count;i++){var c=cfg.channels[i];if(c&&c.pin>=0)return true;}
-  return false;
-}
 function secIsOpen(key){
   if(secOpen[key]===undefined){
     var v=null;
     try{v=localStorage.getItem('ledSec_'+key);}catch(e){}
-    // Ohne gespeicherte Wahl: Hardware nur aufgeklappt, solange nichts
-    // eingerichtet ist. Die Kanalsteuerungen starten immer offen.
-    if(v===null)secOpen[key]=(key==='hw')?!hwConfigured():true;
+    // Die Kanalsteuerungen starten ohne gespeicherte Wahl offen.
+    if(v===null)secOpen[key]=true;
     else secOpen[key]=(v==='1');
   }
   return secOpen[key];
@@ -182,39 +169,6 @@ function toggleSec(key){
   secOpen[key]=!secIsOpen(key);
   try{localStorage.setItem('ledSec_'+key,secOpen[key]?'1':'0');}catch(e){}
   applySecState(key);
-}
-
-function coOpts(sel){
-  var names=['GRB','RGB','BRG','RBG','GBR','BGR'], o='';
-  for(var k=0;k<names.length;k++) o+='<option value="'+k+'"'+((k===sel)?' selected':'')+'>'+names[k]+'</option>';
-  return o;
-}
-function renderHw(){
-  // Der Hardware-Block ist in den Config-Reiter gewandert. Die Funktion bleibt
-  // bestehen, weil load() sie ruft; ohne Ziel-Element tut sie nichts.
-  if(!gid('hwrows')) return;
-  var h='';
-  // Kanalzahl, GPIO und LED-Anzahl stehen jetzt im Config-Reiter, zusammen mit
-  // dem GPIO der Heizung. Dort faellt ein doppelt vergebener Pin auf; hier
-  // kannte die Seite den Heizungs-Pin gar nicht.
-  h+='<div class="chrow" id="karow" style="display:none"><label>'+L('LED-Refresh (Keepalive)','LED refresh (keepalive)')+'</label><div style="display:flex;gap:8px;align-items:center;margin-top:4px"><input type="text" id="hwka" maxlength="4" value="'+(cfg.keepalive!==undefined?cfg.keepalive:0)+'" style="flex:1"><span style="color:var(--text2);font-size:12px">ms (0='+L('aus','off')+')</span></div><div style="color:var(--text2);font-size:11px;margin-top:4px">'+L('Nur fuer den Notfall. Sendet statische Frames (Aus/Feste Farbe) periodisch neu, um durch Stoerungen verfaelschte Pixel zu heilen. Standard 0 = aus. Der Wert bleibt nach einem Neustart erhalten.','Emergency use only. Periodically re-sends static frames (off/solid) to heal pixels corrupted by interference. Default 0 = off. The value is kept across a reboot.')+'</div></div>';
-  for(var i=0;i<cfg.count;i++){
-    var c=cfg.channels[i];
-    h+='<div class="chrow">';
-    h+='<div style="font-size:12px;color:var(--text2);margin-bottom:6px">'+L('Kanal','Channel')+' '+(i+1)+'</div>';
-    h+='<div style="font-size:11px;color:var(--text3);margin-bottom:6px">'+
-       (c.pin>=0?('GPIO'+c.pin+' \u00b7 '+c.count+' LEDs'):L('kein GPIO','no GPIO'))+'</div>';
-    h+='<div style="margin-top:8px"><label>'+L('Farb-Reihenfolge','Color order')+'</label><select id="hwco'+i+'">'+coOpts(c.colororder)+'</select></div>';
-    h+='<label class="checkbox-row" style="margin-top:8px"><input type="checkbox" '+(c.synced?'checked':'')+' onchange="toggleSync('+i+',this.checked)">'+L('Synchronisiert','Synced')+'</label>';
-    h+='<div style="margin-top:8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap"><label style="margin:0">'+L('Police-Seite','Police side')+'</label>'+
-       '<button class="btn sm'+(c.polrole==0?' green':'')+'" onclick="onPolRole('+i+',0)">'+L('Teilen','Split')+'</button>'+
-       '<button class="btn sm'+(c.polrole==1?' green':'')+'" onclick="onPolRole('+i+',1)">L</button>'+
-       '<button class="btn sm'+(c.polrole==2?' green':'')+'" onclick="onPolRole('+i+',2)">R</button></div>';
-    h+='</div>';
-  }
-  gid('hwrows').innerHTML=h;
-  applyDebugState();
-  applySecState('hw');
 }
 
 function updateVis(idx) {
@@ -701,50 +655,11 @@ function onSwp(idx, checked){
   applyLocal(idx,function(c){c.swapcolors=checked;});
 }
 
-function toggleSync(i,on){
-  cfg.channels[i].synced=on;
-  fire('/api/led/sync?ch='+i+'&on='+(on?1:0));
-  renderControls();
-}
-function onPolRole(i,role){
-  cfg.channels[i].polrole=role;
-  fire('/api/led/polrole?ch='+i+'&role='+role);
-  renderHw();
-}
-
-// GPIO, LED-Anzahl und Kanalzahl stehen jetzt im Config-Reiter. Hier bleiben
-// nur die Dinge, die beim Einstellen der Effekte gebraucht werden:
-// Farbreihenfolge und das Keepalive aus dem Debug-Bereich.
-//
-// Wichtig beim Senden: p<i> und n<i> werden NICHT mitgeschickt. Der Handler
-// uebernimmt nur Felder, die da sind — so bleiben Pin und Anzahl stehen,
-// statt von dieser Seite mit alten Werten ueberschrieben zu werden.
-function applyHw(){
-  var qs=[];
-  for(var i=0;i<cfg.count;i++){
-    var co=parseInt(gv('hwco'+i))||0;
-    qs.push('o'+i+'='+co);
-  }
-  // Keepalive: leeres Feld oder nicht sichtbar (Debug gesperrt) = 0 = aus.
-  var kaEl=gid('hwka');
-  var ka=kaEl?parseInt(kaEl.value):0;
-  if(isNaN(ka)||ka<0)ka=0; if(ka>5000)ka=5000;
-  var msg=gid('hwmsg');
-  fetch('/api/led/hw?'+qs.join('&')+'&ka='+ka,{method:'POST'}).then(function(r){
-    if(r.ok){ msg.textContent=L('Übernommen','Applied');msg.className='msg ok'; }
-    else{ msg.textContent='Error';msg.className='msg err'; }
-    setTimeout(function(){msg.className='msg';},2000);
-    load();
-  }).catch(function(){msg.textContent='Error';msg.className='msg err';});
-}
-
 // Debug-Freischaltung: serverseitiges RAM-Flag, per 8x-Tippen auf den Titel.
-// Gilt bis zum ESP-Neustart und schaltet hier den API-Tab sowie das
-// Keepalive-Notfallfeld frei.
+// Gilt bis zum ESP-Neustart und schaltet hier den API-Tab frei.
 var dbgUnlocked=uiHas('api');   // Anfangswert aus /ui-state.js
 function applyDebugState(){
   uiSet('api',dbgUnlocked);
-  var ka=gid('karow');        if(ka)ka.style.display=dbgUnlocked?'':'none';
 }
 function ledToast(msg){
   var t=gid('ledToast');
