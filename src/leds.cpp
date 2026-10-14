@@ -1,4 +1,5 @@
 #include "leds.h"
+#include "webui.h"
 #include "debuglog.h"
 #include <Arduino.h>
 #include <Adafruit_NeoPixel.h>
@@ -1403,7 +1404,9 @@ static void handlePatternAllOff() {
 //
 // Der ESP packt dabei NICHTS aus - er liefert die gepackten Bytes unveraendert
 // mit dem Kopf "Content-Encoding: gzip", der Browser macht den Rest.
+#if defined(VESC_EMBED_WEB_ASSETS)
 #include "leds_page_gz.h"
+#endif
 
 // ── Setup API-Endpoints ───────────────────────────────────────────────────────
 // Blankt die Strips so frueh wie moeglich (in setup(), noch VOR WiFi/BLE), damit
@@ -1436,8 +1439,8 @@ void ledsSetup(WebServer *server) {
     // Laenge MUSS mitgegeben werden: die Fassung ohne sie bestimmt sie per
     // strlen(), und gzip-Daten enthalten Nullbytes. Die Seite kaeme sonst als
     // Fragment an. Der Kopf muss VOR dem Senden gesetzt sein.
-    ledServer->sendHeader("Content-Encoding", "gzip");
-    ledServer->send_P(200, "text/html", (PGM_P)LEDS_PAGE_GZ, LEDS_PAGE_GZ_LEN);
+    sendWebAsset(ledServer, "/leds.html.gz", "text/html",
+           WEB_ASSET_FALLBACK(LEDS_PAGE_GZ));
   });
 
   ledServer->on("/api/led/config", HTTP_GET, [](){

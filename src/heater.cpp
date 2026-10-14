@@ -7,6 +7,7 @@
 #include "debuglog.h"
 #include "logship.h"
 #include "heater.h"
+#include "webui.h"
 
 #include <Preferences.h>
 
@@ -688,7 +689,9 @@ String heatStatusJson() {
 // ESP packt dabei NICHTS aus — er liefert die gepackten Bytes unveraendert mit
 // dem Kopf "Content-Encoding: gzip", und der Browser macht den Rest. Es ist
 // also nicht nur kleiner, sondern auch schneller.
+#if defined(VESC_EMBED_WEB_ASSETS)
 #include "heat_page_gz.h"
+#endif
 
 // ── Routen ───────────────────────────────────────────────────────────────────
 //
@@ -787,8 +790,8 @@ void heatSetup(WebServer *server) {
     //      Nullbytes. Die Seite kaeme als Fragment an, und zwar je nach Inhalt
     //      mal laenger, mal kuerzer. Genau die Sorte Fehler, die man fuer ein
     //      Netzwerkproblem haelt.
-    server->sendHeader("Content-Encoding", "gzip");
-    server->send_P(200, "text/html", (PGM_P)HEAT_PAGE_GZ, HEAT_PAGE_GZ_LEN);
+    sendWebAsset(server, "/heat.html.gz", "text/html",
+           WEB_ASSET_FALLBACK(HEAT_PAGE_GZ));
   });
 
   server->on("/api/heat", HTTP_GET, [server]() {

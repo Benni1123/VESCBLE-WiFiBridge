@@ -9,12 +9,15 @@
 #
 # Was passiert:
 #
-#     web/heat.html   ->   src/heat_page_gz.h
-#     web/style.css   ->   src/style_page_gz.h
-#     web/app.js      ->   src/app_page_gz.h
+#     web/heat.html   ->   src/heat_page_gz.h  (migration build)
+#                     ->   data/heat.html.gz   (SPIFFS image)
+#     web/style.css   ->   src/style_page_gz.h  (migration build)
+#                     ->   data/style.css.gz   (SPIFFS image)
+#     web/app.js      ->   src/app_page_gz.h   (migration build)
+#                     ->   data/app.js.gz      (SPIFFS image)
 #
-# Die Quelldatei bleibt normales, lesbares HTML. Erzeugt wird daraus ein
-# Byte-Array in PROGMEM plus seine Laenge.
+# Die Quelldatei bleibt normales, lesbares HTML. Erzeugt werden gzip-Dateien
+# fuer SPIFFS und Byte-Arrays fuer den einmaligen Migrations-Build.
 #
 # Einbinden in platformio.ini (VOR dem Uebersetzen, deshalb "pre:"):
 #
@@ -41,6 +44,7 @@ Import("env")  # noqa: F821  (von PlatformIO bereitgestellt)
 PROJECT = env.subst("$PROJECT_DIR")  # noqa: F821
 WEB_DIR = os.path.join(PROJECT, "web")
 SRC_DIR = os.path.join(PROJECT, "src")
+DATA_DIR = os.path.join(PROJECT, "data")
 
 
 def c_name(stem):
@@ -62,6 +66,18 @@ def build_one(path):
     # Abbruch als eine Firmware, die eine halbe Seite ausliefert.
     if gzip.decompress(packed) != raw:
         raise RuntimeError("gzip-Gegenprobe fehlgeschlagen fuer %s" % path)
+
+    os.makedirs(DATA_DIR, exist_ok=True)
+    asset_out = os.path.join(DATA_DIR, os.path.basename(path) + ".gz")
+    if os.path.isfile(asset_out):
+        with open(asset_out, "rb") as fh:
+            asset_matches = fh.read() == packed
+    else:
+        asset_matches = False
+    if not asset_matches:
+        with open(asset_out, "wb") as fh:
+            fh.write(packed)
+        print("Dateisystem: %s (%d Byte)" % (os.path.basename(asset_out), len(packed)))
 
     name = c_name(stem)
     out  = os.path.join(SRC_DIR, "%s_page_gz.h" % stem)

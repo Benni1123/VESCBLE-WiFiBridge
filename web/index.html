@@ -250,7 +250,7 @@
       <h3 id="lbl-manual-flash">Manual Flash</h3>
       <div class="drop-zone" id="dropZone" onclick="document.getElementById('fileInput').click()">
         <div class="icon">&#128190;</div>
-        <div class="label" id="lbl-drop">Drop firmware.bin here<br>or click to select</div>
+        <div class="label" id="lbl-drop">Drop firmware.bin or spiffs.bin here<br>or click to select</div>
         <div class="filename" id="fileName"></div>
       </div>
       <input type="file" id="fileInput" accept=".bin">
@@ -497,7 +497,7 @@ function applyTranslations(){
   s('checkBtn',             'Check for Updates',                            'Auf Updates prüfen');
   s('installBtn',           'Install Update',                               'Update installieren');
   s('lbl-manual-flash',     'Manual Flash',                                 'Manueller Flash');
-  sh('lbl-drop',            'Drop firmware.bin here<br>or click to select', 'firmware.bin ablegen<br>oder klicken');
+  sh('lbl-drop',            'Drop firmware.bin or spiffs.bin here<br>or click to select', 'firmware.bin oder spiffs.bin ablegen<br>oder klicken');
   s('uploadBtn',            'Flash',                                        'Flashen');
   s('lbl-debug-mode',       'Debug Mode (UART log)',                        'Debug Modus (UART Log)');
   s('lbl-bk-title',         'Backup',                                       'Sicherung');
@@ -1471,10 +1471,11 @@ function selectFile(file){
 }
 function startUpload(){
   if(!selectedFile)return;
+  var isFilesystem=selectedFile.name.toLowerCase()==='spiffs.bin';
   document.getElementById('uploadBtn').disabled=true;document.getElementById('progressWrap').style.display='block';
-  document.getElementById('progressBar').style.width='0%';document.getElementById('otaStatus').textContent='Uploading...';document.getElementById('otaStatus').className='status';
-  var fd=new FormData();fd.append('firmware',selectedFile,selectedFile.name);
-  var xhr=new XMLHttpRequest();xhr.open('POST','/update',true);
+  document.getElementById('progressBar').style.width='0%';document.getElementById('otaStatus').textContent=isFilesystem?'Uploading SPIFFS...':'Uploading...';document.getElementById('otaStatus').className='status';
+  var fd=new FormData();fd.append(isFilesystem?'filesystem':'firmware',selectedFile,selectedFile.name);
+  var xhr=new XMLHttpRequest();xhr.open('POST',isFilesystem?'/filesystem/update':'/update',true);
   xhr.upload.onprogress=function(e){if(e.lengthComputable){var p=Math.round(e.loaded/e.total*100);document.getElementById('progressBar').style.width=p+'%';document.getElementById('otaStatus').textContent='Uploading... '+p+'%';}};
   xhr.onload=function(){if(xhr.status===200){document.getElementById('progressBar').style.width='100%';document.getElementById('otaStatus').textContent=de()?'Fertig! Neustart...':'Done! Restarting...';document.getElementById('otaStatus').className='status ok';setTimeout(function(){location.reload();},7000);}else{document.getElementById('otaStatus').textContent='Error: '+xhr.responseText;document.getElementById('otaStatus').className='status err';document.getElementById('uploadBtn').disabled=false;}};
   xhr.onerror=function(){document.getElementById('otaStatus').textContent='Error';document.getElementById('otaStatus').className='status err';document.getElementById('uploadBtn').disabled=false;};

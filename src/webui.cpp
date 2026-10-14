@@ -12,6 +12,9 @@
 #include "webui.h"
 #include "logship.h"
 #include "backup.h"
+#if !defined(VESC_EMBED_WEB_ASSETS)
+#include <SPIFFS.h>
+#endif
 
 
 // ── Static assets (Font + CSS, ausgelagert fuer Mehrfachnutzung) ──────────────
@@ -207,8 +210,10 @@ static const size_t NDOT_FONT_WOFF2_LEN = 2848;
 // Quelltext unter web/style.css, gepackt eingebunden wie die Seiten. Wird von
 // allen drei Oberflaechen ueber /style.css geladen und vom Browser einen Tag
 // lang behalten.
+#if defined(VESC_EMBED_WEB_ASSETS)
 #include "style_page_gz.h"
 #include "app_page_gz.h"
+#endif
 
 // ── HTML PAGE ─────────────────────────────────────────────────────────────────
 // ── Startseite ───────────────────────────────────────────────────────────────
@@ -216,7 +221,32 @@ static const size_t NDOT_FONT_WOFF2_LEN = 2848;
 // Der Quelltext steht als eigene Datei unter web/index.html und wird beim Bauen
 // gepackt (tools/gzip_pages.py erzeugt index_page_gz.h). Eingebunden wird nur
 // das Ergebnis: rund 33 statt 116 KB im Flash.
+#if defined(VESC_EMBED_WEB_ASSETS)
 #include "index_page_gz.h"
+#endif
+
+static bool webAssetsFsMounted = false;
+static bool filesystemUpdateOk = false;
+
+void sendWebAsset(WebServer *server, const char *path, const char *contentType,
+                  const uint8_t *embedded, size_t embeddedLength) {
+#if defined(VESC_EMBED_WEB_ASSETS)
+  (void)path;
+  server->sendHeader("Content-Encoding", "gzip");
+  server->send_P(200, contentType, (PGM_P)embedded, embeddedLength);
+#else
+  (void)embedded;
+  (void)embeddedLength;
+  File asset = SPIFFS.open(path, "r");
+  if (!asset) {
+    server->send(503, "text/plain", "Web assets unavailable; upload the SPIFFS image");
+    return;
+  }
+  server->sendHeader("Content-Encoding", "gzip");
+  server->streamFile(asset, contentType);
+  asset.close();
+#endif
+}
 
 // ── Web handlers ──────────────────────────────────────────────────────────────
 void handleCaptivePortal() {
@@ -242,8 +272,41 @@ void handlePage() {
   // zeigte aber weiter seine alte Kopie — inklusive fehlender neuer Knoepfe.
   // Das sieht wie ein nicht eingespieltes Update aus und kostet nur Sucherei.
   otaServer.sendHeader("Cache-Control", "no-store, must-revalidate");
-  otaServer.sendHeader("Content-Encoding", "gzip");
-  otaServer.send_P(200, "text/html", (PGM_P)INDEX_PAGE_GZ, INDEX_PAGE_GZ_LEN);
+  sendWebAsset(&otaServer, "/index.html.gz", "text/html",
+               WEB_ASSET_FALLBACK(INDEX_PAGE_GZ));
+}
+
+static void handleFilesystemOTA() {
+  HTTPUpload &upload = otaServer.upload();
+  if (upload.status == UPLOAD_FILE_START) {
+#if !defined(VESC_EMBED_WEB_ASSETS)
+    if (webAssetsFsMounted) {
+      SPIFFS.end();
+      webAssetsFsMounted = false;
+    }
+#endif
+    ledsOff();
+    filesystemUpdateOk = Update.begin(UPDATE_SIZE_UNKNOWN, U_SPIFFS);
+  } else if (upload.status == UPLOAD_FILE_WRITE) {
+    filesystemUpdateOk = filesystemUpdateOk &&
+                         Update.write(upload.buf, upload.currentSize) == upload.currentSize;
+  } else if (upload.status == UPLOAD_FILE_END) {
+    filesystemUpdateOk = filesystemUpdateOk && Update.end(true);
+  }
+}
+
+static void handleFilesystemOTAFinish() {
+  if (!filesystemUpdateOk || Update.hasError()) {
+    otaServer.send(500, "text/plain", Update.errorString());
+#if !defined(VESC_EMBED_WEB_ASSETS)
+    webAssetsFsMounted = SPIFFS.begin(false);
+#endif
+    return;
+  }
+  otaServer.send(200, "text/plain", "SPIFFS update successful. ESP restarting...");
+  bootDiagMarkPlannedRestart("SPIFFS OTA update");
+  delay(300);
+  ESP.restart();
 }
 
 // Liefert die IP-Adresse des ersten am AP verbundenen Clients (Handy) als String,
@@ -887,6 +950,10 @@ static bool parseApiEpoch(uint64_t &epochValue, String &error) {
 }
 
 void setupWebServer() {
+#if !defined(VESC_EMBED_WEB_ASSETS)
+  webAssetsFsMounted = SPIFFS.begin(false);
+  if (!webAssetsFsMounted) Serial.println("SPIFFS mount failed; web assets unavailable");
+#endif
   otaServer.on("/",                     HTTP_GET,  handlePage);
   // Ausgelagerte statische Assets (einmal im Flash, vom Browser gecacht).
   // Funktionieren offline im AP-Modus, da vom ESP selbst ausgeliefert.
@@ -896,8 +963,8 @@ void setupWebServer() {
     // Ndot-Schrift per @font-face url('/font.woff2') -> Browser laedt + cacht 1x.
     // Gepackt ausliefern. Laenge zwingend mitgeben: gzip-Daten enthalten
     // Nullbytes, und die Fassung ohne Laengenangabe misst per strlen().
-    otaServer.sendHeader("Content-Encoding", "gzip");
-    otaServer.send_P(200, "text/css", (PGM_P)STYLE_PAGE_GZ, STYLE_PAGE_GZ_LEN);
+    sendWebAsset(&otaServer, "/style.css.gz", "text/css",
+           WEB_ASSET_FALLBACK(STYLE_PAGE_GZ));
   });
   // ── Gemeinsames JavaScript ────────────────────────────────────────────────
   //
@@ -912,8 +979,8 @@ void setupWebServer() {
   // das Neuladen ein paar Kilobyte, das ist der sichere Tausch.
   otaServer.on("/app.js", HTTP_GET, [](){
     otaServer.sendHeader("Cache-Control", "no-store, must-revalidate");
-    otaServer.sendHeader("Content-Encoding", "gzip");
-    otaServer.send_P(200, "application/javascript", (PGM_P)APP_PAGE_GZ, APP_PAGE_GZ_LEN);
+    sendWebAsset(&otaServer, "/app.js.gz", "application/javascript",
+           WEB_ASSET_FALLBACK(APP_PAGE_GZ));
   });
   // ── Reiter-Sichtbarkeit ───────────────────────────────────────────────────
   //
@@ -1191,6 +1258,7 @@ void setupWebServer() {
   otaServer.on("/api/uart/log",         HTTP_GET,  [](){ otaServer.send(200,"application/json",uartLogJson()); });
   otaServer.on("/api/uart/clear",       HTTP_POST, [](){ uartLogClear(); otaServer.send(200,"text/plain","OK"); });
   otaServer.on("/update",               HTTP_POST, handleOTAFinish, handleOTAUpdate);
+  otaServer.on("/filesystem/update",    HTTP_POST, handleFilesystemOTAFinish, handleFilesystemOTA);
   otaServer.on("/generate_204",         HTTP_GET,  handleCaptivePortal);
   otaServer.on("/gen_204",              HTTP_GET,  handleCaptivePortal);
   otaServer.on("/hotspot-detect.html",  HTTP_GET,  handlePage);

@@ -1,5 +1,6 @@
 Import("env")
 import os
+import shutil
 import subprocess
 
 def merge_firmware(source, target, env):
@@ -10,7 +11,12 @@ def merge_firmware(source, target, env):
     partitions  = os.path.join(build_dir, "partitions.bin")
     boot_app0   = os.path.join(pkg_dir, "framework-arduinoespressif32", "tools", "partitions", "boot_app0.bin")
     firmware    = os.path.join(build_dir, "firmware.bin")
+    filesystem  = os.path.join(build_dir, "spiffs.bin")
     merged      = os.path.join(build_dir, "firmware_full.bin")
+
+    env_name = env.subst("$PIOENV")
+    firmware_label = "firmware-migrate.bin" if env_name.endswith("-migrate") else "firmware-slim.bin"
+    shutil.copyfile(firmware, os.path.join(build_dir, firmware_label))
 
     if not os.path.exists(bootloader):
         print(">>> merge_firmware: bootloader.bin not found, skipping merge")
@@ -43,6 +49,8 @@ def merge_firmware(source, target, env):
         "0xe000",  boot_app0,
         "0x10000", firmware,
     ]
+    if os.path.exists(filesystem):
+        cmd += ["0x3d0000", filesystem]
 
     print(f"\n>>> Merging firmware to {merged}")
     try:

@@ -250,7 +250,7 @@ Direct full-firmware download:
 https://github.com/Benni1123/VESCBLE-WiFiBridge/releases/latest/download/firmware-full.bin
 ```
 
-Use `firmware-full.bin` for a clean first installation or full recovery. For normal OTA updates after installation, use `firmware.bin`.
+Use `firmware-full.bin` for a clean first installation or full recovery. Build the filesystem first with `pio run -e esp32-s3 -t buildfs`, then build the firmware so the merged image includes `spiffs.bin`. For normal OTA updates after installation, use `firmware.bin`.
 
 ### Method 2: Build and upload with PlatformIO
 
@@ -401,7 +401,7 @@ http://<bridge-ip>/?tab=ota
 Use either:
 
 - **Check for Updates** and server installation
-- Manual upload of `firmware.bin`
+- Manual upload of `firmware.bin` for firmware or `spiffs.bin` for web assets; the page selects the correct updater automatically
 
 ### Normal OTA with curl
 
@@ -418,6 +418,36 @@ The emergency updater is intended to remain available even if the normal UI has 
 curl -X POST "http://<bridge-ip>:8080/update" \
   -F "firmware=@firmware.bin"
 ```
+
+### One-time migration to SPIFFS web assets
+
+The slim firmware stores 56,389 bytes of compressed web pages in the existing SPIFFS partition. After SPIFFS support is linked, the measured net reduction in the OTA application image is about 21.6 KB. Existing devices must migrate once in this order; each step uses WiFi, not USB. Do not install the slim application until after uploading the SPIFFS image:
+
+1. Build and upload the compatibility firmware, which still serves embedded pages:
+
+   ```bash
+   pio run -e esp32-s3-migrate
+   curl -X POST "http://<bridge-ip>/update" \
+     -F "firmware=@.pio/build/esp32-s3-migrate/firmware-migrate.bin"
+   ```
+
+2. Build and upload the SPIFFS image:
+
+   ```bash
+   pio run -e esp32-s3 -t buildfs
+   curl -X POST "http://<bridge-ip>/filesystem/update" \
+     -F "filesystem=@.pio/build/esp32-s3/spiffs.bin"
+   ```
+
+3. Build and upload the slim application:
+
+   ```bash
+   pio run -e esp32-s3
+   curl -X POST "http://<bridge-ip>/update" \
+     -F "firmware=@.pio/build/esp32-s3/firmware-slim.bin"
+   ```
+
+After migration, regular firmware updates use `firmware-slim.bin`. The migration image is named `firmware-migrate.bin`; both are emitted beside PlatformIO's generic `firmware.bin`. When web assets change, rebuild and upload `spiffs.bin` through `/filesystem/update` as well. Keep the SPIFFS image and application from the same source revision.
 
 > [!IMPORTANT]
 > Use `firmware.bin` for OTA. Use `firmware-full.bin` for the initial USB/Web Serial installation or complete recovery.
@@ -459,6 +489,7 @@ Replace `<bridge-ip>` with the LAN or AP address of the ESP32-S3.
 | `/api/restart` | Restart the ESP32-S3 |
 | `/api/factory-reset` | Erase configuration and restart |
 | `/update` | Upload `firmware.bin` as multipart field `firmware` |
+| `/filesystem/update` | Upload `spiffs.bin` as multipart field `filesystem` |
 
 ### LED API endpoints
 
