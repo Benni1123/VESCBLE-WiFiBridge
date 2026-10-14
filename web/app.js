@@ -75,6 +75,33 @@ function uiHas(k){
 }
 function modsApply(l,h){ uiSet('leds',l); uiSet('heat',h); }
 
+// ── Debug-Freischaltung und Rueckmeldung auf allen Seiten ────────────────────
+function bindDebugUnlock(isUnlocked, unlock){
+  var title=gid('appTitle'); if(!title) return;
+  var taps=0, timer=null;
+  title.addEventListener('click',function(){
+    if(isUnlocked()) return;
+    taps++;
+    if(timer) clearTimeout(timer);
+    timer=setTimeout(function(){ taps=0; },1500);
+    if(taps>=8){
+      taps=0;
+      if(timer){ clearTimeout(timer); timer=null; }
+      unlock();
+    }
+  });
+}
+function debugToast(id,msg){
+  var t=gid(id);
+  if(!t){
+    t=document.createElement('div'); t.id=id;
+    t.style.cssText='position:fixed;top:12px;left:50%;transform:translateX(-50%);padding:10px 18px;border-radius:6px;font-family:inherit;font-size:13px;z-index:9999;transition:opacity .3s;pointer-events:none;background:var(--bg3);border:1px solid var(--accent);color:var(--text)';
+    document.body.appendChild(t);
+  }
+  t.textContent=msg; t.style.opacity='1';
+  clearTimeout(t._h); t._h=setTimeout(function(){t.style.opacity='0';},3000);
+}
+
 // ── Easteregg ───────────────────────────────────────────────────────────────
 //
 // Nur fuer das Geraet mit dem BLE-Namen "BLE". Wirft in grossen

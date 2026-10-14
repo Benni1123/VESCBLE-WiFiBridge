@@ -33,9 +33,11 @@
 # pyright: reportUndefinedVariable=false
 
 import gzip
+import json
 import os
 import re
-from importlib.metadata import PackageNotFoundError, version
+import shutil
+import subprocess
 
 Import("env")  # noqa: F821  (von PlatformIO bereitgestellt)
 
@@ -44,20 +46,47 @@ WEB_DIR = os.path.join(PROJECT, "web")
 SRC_DIR = os.path.join(PROJECT, "src")
 
 # Nur Build-Werkzeuge: auf dem ESP wird weiterhin ausschliesslich gzip ausgeliefert.
-MINIFIERS = {"rjsmin": "1.3.0", "rcssmin": "1.2.2"}
-try:
-    minifiers_ready = all(version(name) == wanted for name, wanted in MINIFIERS.items())
-except PackageNotFoundError:
-    minifiers_ready = False
+NODE = shutil.which("node")
+if not NODE:
+    raise RuntimeError("Node.js LTS fehlt: zum Minifizieren der Webassets installieren")
+TERSER = os.path.join(PROJECT, "node_modules", "terser", "bin", "terser")
+CLEAN_CSS = os.path.join(PROJECT, "node_modules", "clean-css")
+with open(os.path.join(PROJECT, "package.json"), encoding="utf-8") as fh:
+    minifiers = json.load(fh)["devDependencies"]
+minifiers_ready = os.path.isfile(TERSER) and os.path.isdir(CLEAN_CSS)
+for name, wanted in minifiers.items():
+    try:
+        with open(os.path.join(PROJECT, "node_modules", name, "package.json"),
+                  encoding="utf-8") as fh:
+            minifiers_ready = minifiers_ready and json.load(fh)["version"] == wanted
+    except (OSError, ValueError, KeyError):
+        minifiers_ready = False
 if not minifiers_ready:
-    if env.Execute(  # noqa: F821
-        '"$PYTHONEXE" -m pip install ' +
-        " ".join("%s==%s" % item for item in MINIFIERS.items())
+    npm = shutil.which("npm")
+    if not npm or env.Execute(  # noqa: F821
+        '"%s" ci --ignore-scripts --no-audit --no-fund --include=dev --prefix "%s"'
+        % (npm, PROJECT)
     ) != 0:
-        raise RuntimeError("JS/CSS-Minifier konnten nicht installiert werden")
+        raise RuntimeError("JS/CSS-Minifier konnten nicht installiert werden (npm ci)")
 
-from rjsmin import jsmin
-from rcssmin import cssmin
+
+def minify_text(text, kind):
+    if kind == "script":
+        # Ohne compress/mangle: Namen und Logik bleiben erhalten, auch globale
+        # Funktionen fuer onclick-Attribute. Terser beruecksichtigt ASI.
+        command = [NODE, TERSER]
+    else:
+        command = [
+            NODE, "-e",
+            "const fs=require('fs'),CleanCSS=require('clean-css');"
+            "const result=new CleanCSS({level:1}).minify(fs.readFileSync(0,'utf8'));"
+            "if(result.errors.length){console.error(result.errors.join('\\n'));process.exit(1);}"
+            "process.stdout.write(result.styles);",
+        ]
+    return subprocess.run(
+        command, input=text, text=True, encoding="utf-8",
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, cwd=PROJECT,
+    ).stdout
 
 
 def minify_asset(path, raw):
@@ -65,16 +94,16 @@ def minify_asset(path, raw):
     text = raw.decode("utf-8")
     ext = os.path.splitext(path)[1]
     if ext == ".js":
-        text = jsmin(text)
+        text = minify_text(text, "script")
     elif ext == ".css":
-        text = cssmin(text)
+        text = minify_text(text, "style")
     elif ext == ".html":
         # Nur die eigenen, attributlosen Bloecke; externe Scripts und andere
         # Script-Typen (z.B. JSON) bleiben unveraendert.
-        for tag, minifier in (("script", jsmin), ("style", cssmin)):
+        for tag in ("script", "style"):
             text = re.sub(
                 r"(<%s>)(.*?)(</%s>)" % (tag, tag),
-                lambda m: m[1] + minifier(m[2]) + m[3],
+                lambda m: m[1] + minify_text(m[2], tag) + m[3],
                 text,
                 flags=re.DOTALL,
             )

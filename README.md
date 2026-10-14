@@ -267,13 +267,20 @@ Required libraries include:
 - NimBLE-Arduino
 - Adafruit NeoPixel
 
-The pre-build step minifies JavaScript and CSS with pinned `rjsmin` and
-`rcssmin` versions, then gzip-compresses all web assets. These Python build
-dependencies are installed automatically into PlatformIO's Python environment
-on first use (internet access is required once). The readable files in `web/`
-remain unchanged; generated `src/*_page_gz.h` files contain only the compact
-assets. No minifier or decompressor runs on the ESP32, and the UI remains
-available offline through the access point.
+Install **Node.js LTS (including npm)** before building. The pre-build step
+minifies JavaScript and CSS with Terser and clean-css, then gzip-compresses all
+web assets. The locked build dependencies are installed automatically with
+`npm ci --ignore-scripts` on first use (internet access is required once).
+JavaScript compression and name mangling are disabled so inline event handlers
+keep working. The readable files in `web/` remain unchanged; generated
+`src/*_page_gz.h` files contain only the compact assets. No minifier or
+decompressor runs on the ESP32, and the UI remains available offline through
+the access point.
+
+Asset-pipeline regression tests (after `npm ci --ignore-scripts`):
+`python -m unittest discover -s tools -p 'test_*.py'`.
+After generating the asset headers, run `node --test tools/test_webui.cjs` to
+check the shared UI behavior and the JavaScript/HTML served from those headers.
 
 The project uses a Unity-style source layout. `main.cpp` includes the individual module `.cpp` files while each module remains separated for easier maintenance. Keep the project files together in the `src` directory unless the build configuration explicitly provides matching include paths.
 

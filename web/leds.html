@@ -661,16 +661,6 @@ var dbgUnlocked=uiHas('api');   // Anfangswert aus /ui-state.js
 function applyDebugState(){
   uiSet('api',dbgUnlocked);
 }
-function ledToast(msg){
-  var t=gid('ledToast');
-  if(!t){
-    t=document.createElement('div'); t.id='ledToast';
-    t.style.cssText='position:fixed;top:12px;left:50%;transform:translateX(-50%);padding:10px 18px;border-radius:6px;font-family:inherit;font-size:13px;z-index:9999;transition:opacity .3s;pointer-events:none;background:var(--bg3);border:1px solid var(--accent);color:var(--text)';
-    document.body.appendChild(t);
-  }
-  t.textContent=msg; t.style.opacity='1';
-  clearTimeout(t._h); t._h=setTimeout(function(){t.style.opacity='0';},3000);
-}
 function checkApiUnlock(){
   fetch('/api/debug/unlock',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(j){
     dbgUnlocked=!!(j&&j.unlocked); applyDebugState();
@@ -679,25 +669,11 @@ function checkApiUnlock(){
 function unlockDebug(){
   fetch('/api/debug/unlock',{method:'POST'}).then(function(){
     dbgUnlocked=true; applyDebugState();
-    ledToast(de()?'\uD83D\uDD13 Debug aktiv \u2013 bis Neustart':'\uD83D\uDD13 Debug active \u2013 until reboot');
+    debugToast('ledToast',L('\uD83D\uDD13 Debug aktiv \u2013 bis Neustart','\uD83D\uDD13 Debug active \u2013 until reboot'));
   }).catch(function(){});
 }
 // 8x auf die Ueberschrift tippen (Zaehler resettet nach 1,5s Pause).
-(function(){
-  var title=gid('appTitle'); if(!title) return;
-  var taps=0, timer=null;
-  title.addEventListener('click',function(){
-    if(dbgUnlocked) return;
-    taps++;
-    if(timer) clearTimeout(timer);
-    timer=setTimeout(function(){ taps=0; },1500);
-    if(taps>=8){
-      taps=0;
-      if(timer){ clearTimeout(timer); timer=null; }
-      unlockDebug();
-    }
-  });
-})();
+bindDebugUnlock(function(){return dbgUnlocked;}, unlockDebug);
 applyHints();
 checkApiUnlock();
 load();

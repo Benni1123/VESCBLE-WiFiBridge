@@ -578,22 +578,7 @@ async function unlockApiTab(){
 checkApiUnlock();
 
 // 8x auf die Ueberschrift tippen (Zaehler resettet nach 1,5s Pause).
-(function(){
-  var title=document.getElementById('appTitle');
-  if(!title) return;
-  var taps=0, timer=null;
-  title.addEventListener('click',function(){
-    if(apiUnlocked) return;            // schon frei -> nichts zu tun
-    taps++;
-    if(timer) clearTimeout(timer);
-    timer=setTimeout(function(){ taps=0; },1500);
-    if(taps>=8){
-      taps=0;
-      if(timer){ clearTimeout(timer); timer=null; }
-      unlockApiTab();
-    }
-  });
-})();
+bindDebugUnlock(function(){return apiUnlocked;}, unlockApiTab);
 
 // Im reinen AP-Betrieb gibt es eventuell weder Heimnetz/NTP noch eine App,
 // die die Uhr setzt. Dann uebernimmt die WebUI EINMALIG die Systemzeit des
