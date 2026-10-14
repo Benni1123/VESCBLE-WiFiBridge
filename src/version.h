@@ -1,3 +1,3 @@
 #pragma once
 
-#define FIRMWARE_VERSION "1.3.13" 
+#define FIRMWARE_VERSION "1.5.1" 

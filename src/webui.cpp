@@ -922,10 +922,16 @@ void setupWebServer() {
   // /api/debug/unlock erfragt und die Reiter dann eingeblendet — deshalb waren
   // sie beim Seitenwechsel einen Moment weg und ruckten danach zurueck.
   //
-  // Diese Datei wird im <head> blockierend geladen und setzt das Attribut
-  // data-ui am <html>-Element. Sie ist also fertig, BEVOR die Reiterleiste
-  // geparst wird — es gibt kein Bild ohne die Reiter. style.css enthaelt die
-  // Regeln, die ohne den passenden Token auf display:none gehen.
+  // Diese Datei wird im <head> blockierend geladen. Sie bringt BEIDES mit: die
+  // CSS-Regeln, die einen Reiter ohne seinen Token ausblenden, und den Token
+  // selbst. Sie ist fertig, BEVOR die Reiterleiste geparst wird — es gibt kein
+  // Bild ohne die Reiter.
+  //
+  // Die Regeln standen zuerst in style.css. Das war falsch: die darf der
+  // Browser einen Tag lang behalten (max-age=86400), also zeigte er nach einem
+  // Update bis zu 24 Stunden lang die alte Fassung ohne die Regeln — und ohne
+  // Regeln sind alle Reiter sichtbar, auch die abgeschalteten. Hier stehen sie
+  // in derselben Antwort wie der Zustand und koennen nicht auseinander laufen.
   //
   // Bewusst NICHT ueber ein Cookie geloest: im Captive-Portal-Browser (Apple
   // CNA, Android) ist beim ersten Aufruf keines da, und ein altes Cookie waere
@@ -935,16 +941,34 @@ void setupWebServer() {
   // eines Hakens weiter die alte Reiterleiste zeigen, und zwar genau so lange,
   // bis er die Datei von selbst neu holt.
   //
-  // Nicht gepackt: der Inhalt sind rund 60 Byte, gzip waere groesser.
+  // Kein !important in den Regeln: Aenderungen im Betrieb (Haken umstellen, 8x
+  // auf den Titel tippen) setzen die Tokens in data-ui um, und falls doch mal
+  // etwas direkt am Element herumschraubt, gewinnt das.
+  //
+  // Nicht gepackt: der Inhalt sind rund 400 Byte, gzip waere kaum kleiner und
+  // der Kopf dazu kostet mehr, als er spart.
   otaServer.on("/ui-state.js", HTTP_GET, [](){
     String t;
     if (cfg_leds_enabled) t += "leds ";
     if (cfg_heat_enabled) t += "heat ";
     if (debugUnlocked)    t += "api";
     t.trim();
+
+    // appendChild statt document.write: write() waere hier zwar erlaubt (das
+    // Script laeuft waehrend des Parsens), ist aber in jedem Browser ein
+    // Sonderweg mit eigenen Fallen. Der Anhang an <head> wirkt genauso frueh.
+    String js =
+      "(function(){"
+        "var s=document.createElement('style');"
+        "s.textContent='html:not([data-ui~=\"leds\"]) #tab-leds-link,"
+                       "html:not([data-ui~=\"heat\"]) #tab-heat-link,"
+                       "html:not([data-ui~=\"api\"]) #tab-api-link{display:none}';"
+        "document.head.appendChild(s);"
+        "document.documentElement.setAttribute('data-ui','" + t + "');"
+      "})();\n";
+
     otaServer.sendHeader("Cache-Control", "no-store, must-revalidate");
-    otaServer.send(200, "application/javascript",
-                   "document.documentElement.setAttribute('data-ui','" + t + "');\n");
+    otaServer.send(200, "application/javascript", js);
   });
   // Ndot-Schrift als rohe WOFF2-Bytes (kein Base64-Overhead). Lange Cache-Zeit,
   // damit der Browser sie nur einmal laedt und fuer beide Seiten wiederverwendet.
