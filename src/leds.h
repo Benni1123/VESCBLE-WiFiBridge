@@ -3,6 +3,8 @@
 
 #include <WebServer.h>
 
+bool ledsUsesPin(int pin);
+
 // Registriert die /leds-Seite und die LED-API-Endpoints am uebergebenen
 // Webserver. Wird einmal in setup() aus main.cpp aufgerufen.
 void ledsSetup(WebServer *server);

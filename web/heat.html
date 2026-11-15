@@ -56,6 +56,7 @@
       <div style="text-align:right;font-size:12px;color:var(--text2)">
         <div id="stErpm">ERPM --</div>
         <div id="stVolt">-- V</div>
+        <div id="stTemp">DS18B20: --</div>
       </div>
     </div>
     <div class="err" id="pinErr" style="display:none"></div>
@@ -120,6 +121,9 @@
     </label>
     <label style="margin-top:12px" id="lbl-minv">Unterspannungsabschaltung (V, 0 = aus)</label>
     <input type="text" id="min_volt" maxlength="6" placeholder="0">
+    <label style="margin-top:12px" id="lbl-sensor">DS18B20 GPIO (-1 = aus)</label>
+    <input type="text" id="sensor_pin" maxlength="3" placeholder="-1">
+    <div class="warn" id="sensorHint"></div>
     <div class="info-note" id="lbl-minv-hint"></div>
     <div class="info-note warn" id="lbl-gate"></div>
     <div class="btnrow">
@@ -181,6 +185,9 @@ function tr(){
   s('lbl-hw-t','Hardware','Hardware');
   s('lbl-invert','Ausgang invertiert (Treiber schaltet bei LOW ein)','Output inverted (driver switches on at LOW)');
   s('lbl-minv','Unterspannungsabschaltung (V, 0 = aus)','Low-voltage cutoff (V, 0 = off)');
+  s('lbl-sensor','DS18B20 GPIO (-1 = aus)','DS18B20 GPIO (-1 = off)');
+  s('sensorHint','Test: nur Anzeige, keine Heizungsregelung oder Uebertemperaturabschaltung. Ein Sensor, 3,3 V und 4,7 kΩ Pull-up an Datenleitung; keine parasitaere Versorgung.',
+                 'Test: display only, no heater control or overtemperature cutoff. One sensor, 3.3 V and 4.7 kΩ data pull-up; no parasitic power.');
   s('lbl-minv-hint','Unter dieser Akkuspannung wird nicht geheizt. Greift nur bei frischen VESC-Daten.',
                     'Below this pack voltage the heater stays off. Only applies with fresh VESC data.');
   s('btn-save','Speichern','Save');
@@ -249,6 +256,8 @@ function fill(d){
   if(document.activeElement!==gid('boost_after')) gid('boost_after').value=d.boost_after;
   if(document.activeElement!==gid('boost_sec'))   gid('boost_sec').value=d.boost_sec;
   if(document.activeElement!==gid('min_volt')) gid('min_volt').value=d.min_volt;
+  if(document.activeElement!==gid('sensor_pin')) gid('sensor_pin').value=d.sensor_pin;
+  gid('stTemp').textContent='DS18B20: '+(d.sensor_error || (d.sensor_temp===null?'--':d.sensor_temp.toFixed(2)+' °C'));
   gid('invert').checked=d.invert===true;
   gid('autoBox').style.display=(String(d.mode)==='2')?'':'none';
   var bs=gid('boostState');
@@ -312,7 +321,8 @@ function body(){
     erpm_on:  parseInt(gid('erpm_on').value)||200,
     lag_s:    parseInt(gid('lag_s').value),
     invert:   gid('invert').checked,
-    min_volt: parseFloat(gid('min_volt').value)||0
+    min_volt: parseFloat(gid('min_volt').value)||0,
+    sensor_pin: parseInt(gid('sensor_pin').value)
   });
 }
 

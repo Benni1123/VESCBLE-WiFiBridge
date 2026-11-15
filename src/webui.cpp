@@ -242,7 +242,6 @@ void sendWebAsset(WebServer *server, const char *path, const char *contentType,
     server->send(503, "text/plain", "Web assets unavailable; upload the SPIFFS image");
     return;
   }
-  server->sendHeader("Content-Encoding", "gzip");
   server->streamFile(asset, contentType);
   asset.close();
 #endif

@@ -46,6 +46,12 @@ struct LedChannel {
 };
 
 static LedChannel ch[LED_MAX_CHANNELS];
+bool ledsUsesPin(int pin) {
+  if (pin < 0) return false;
+  for (int i = 0; i < LED_MAX_CHANNELS; ++i)
+    if (ch[i].pin == pin) return true;
+  return false;
+}
 static int        channelCount = 1;
 static unsigned long ledKeepaliveMs = 0;     // 0 = aus (Default); nur im Debug-Modus einstellbar, wird in NVS persistiert
 

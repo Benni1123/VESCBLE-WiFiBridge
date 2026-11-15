@@ -8,8 +8,10 @@
 #include "logship.h"
 #include "heater.h"
 #include "webui.h"
+#include "leds.h"
 
 #include <Preferences.h>
+#include <OneWire.h>
 
 // ── Grenzen ──────────────────────────────────────────────────────────────────
 //
@@ -123,6 +125,14 @@ static float hMinVolt = 0.0f;   // Unterspannungsabschaltung, 0 = aus
 // Bruecke haengt? Standard an. Abschaltbar im API-Tab, falls VESC Tool oder
 // die App mit dem unverlangten Antwortpaket nicht zurechtkommen.
 static bool  hInject  = true;
+// Testweise nur Anzeige, keine Temperaturregelung.
+static int hSensorPin = -1;
+static OneWire hSensor;
+static bool hSensorConverting = false;
+static bool hSensorValid = false;
+static float hSensorTemp = 0;
+static uint32_t hSensorStarted = 0;
+static String hSensorError;
 
 // ── Laufzeitzustand ──────────────────────────────────────────────────────────
 static bool     hAttached   = false;   // PWM laeuft auf hAttachedPin
@@ -203,6 +213,7 @@ static void heatClamp() {
   if (hMinVolt < 0.0f)            hMinVolt = 0.0f;
   if (hMinVolt > 200.0f)          hMinVolt = 200.0f;
   if (hPin < -1 || hPin > 48)     hPin = -1;
+  if (hSensorPin < -1 || hSensorPin > 48) hSensorPin = -1;
 }
 
 static void heatLoadNvs() {
@@ -225,6 +236,7 @@ static void heatLoadNvs() {
   hInvert  = p.getBool ("inv",     false);
   hMinVolt = p.getFloat("minv",    0.0f);
   hInject  = p.getBool ("inject",  true);
+  hSensorPin = p.getInt("sensorpin", -1);
   p.end();
   heatClamp();
 }
@@ -246,6 +258,7 @@ static void heatSaveNvs() {
   p.putBool ("inv",   hInvert);
   p.putFloat("minv",  hMinVolt);
   p.putBool ("inject",hInject);
+  p.putInt  ("sensorpin", hSensorPin);
   p.end();
 }
 
@@ -481,6 +494,43 @@ static int heatHoldPct() {
 // Fall, den man sucht.
 static void heatDecide(bool vescConnected, int32_t erpm, float voltage, uint32_t now);
 
+// Ein Sensor mit eigener 3,3-V-Versorgung; parasitaere Versorgung wird nicht
+// unterstuetzt. Umwandlung ohne 750-ms-Pause im Hauptloop abwarten.
+static void heatSensorTick(uint32_t now) {
+  hSensorError = heatPinProblem(hSensorPin);
+  if (hSensorPin >= 0 && hSensorPin == hPin)
+    hSensorError = "GPIO durch Heizung belegt";
+  // LED-Kanaele duerfen denselben Pin nicht verwenden.
+  if (ledsUsesPin(hSensorPin)) hSensorError = "GPIO durch LED belegt";
+  if (!cfg_heat_enabled || hSensorPin < 0 || hSensorError.length()) {
+    hSensorValid = false;
+    hSensorConverting = false;
+    return;
+  }
+  if (!hSensorConverting) {
+    hSensor.begin((uint8_t)hSensorPin);
+    if (!hSensor.reset()) { hSensorValid = false; return; }
+    hSensor.skip();
+    hSensor.write(0x44);
+    hSensorStarted = now;
+    hSensorConverting = true;
+    return;
+  }
+  if ((uint32_t)(now - hSensorStarted) < 750) return;
+  hSensorConverting = false;
+  if (!hSensor.reset()) { hSensorValid = false; return; }
+  hSensor.skip();
+  hSensor.write(0xBE);
+  uint8_t data[9];
+  for (int i = 0; i < 9; ++i) data[i] = hSensor.read();
+  if (OneWire::crc8(data, 8) != data[8]) { hSensorValid = false; return; }
+  int16_t raw = (int16_t)((uint16_t)data[1] << 8 | data[0]);
+  float temp = raw / 16.0f;
+  if (temp < -55.0f || temp > 125.0f) { hSensorValid = false; return; }
+  hSensorTemp = temp;
+  hSensorValid = true;
+}
+
 void heatUpdateState(bool vescConnected, int32_t erpm, float voltage) {
   uint32_t now = millis();
 
@@ -489,6 +539,7 @@ void heatUpdateState(bool vescConnected, int32_t erpm, float voltage) {
   // 49 Tagen fuehrt.
   if (hLastTick != 0 && (int32_t)(now - hLastTick) < (int32_t)HEAT_TICK_MS) return;
   hLastTick = now;
+  heatSensorTick(now);
 
   // Fuer die Protokollzeilen festhalten, worauf die Entscheidung beruht.
   hLastErpm   = erpm;
@@ -637,6 +688,9 @@ String heatStatusJson() {
   String j = "{";
   j += "\"mode\":"      + String(hMode);
   j += ",\"pin\":"      + String(hPin);
+  j += ",\"sensor_pin\":" + String(hSensorPin);
+  j += ",\"sensor_temp\":" + (hSensorValid ? String(hSensorTemp, 2) : String("null"));
+  j += ",\"sensor_error\":\"" + hSensorError + "\"";
   j += ",\"level\":"    + String(hLevel);
   j += ",\"reduce\":"   + String(hReduce);
   j += ",\"stop_dly\":" + String(hStopDly);
@@ -804,11 +858,12 @@ void heatSetup(WebServer *server) {
     float f;
     bool  bo;
 
-    int    oldPin = hPin, oldFreq = hFreq, oldMode = hMode;
+    int    oldPin = hPin, oldFreq = hFreq, oldMode = hMode, oldSensorPin = hSensorPin;
     bool   oldInv = hInvert;
 
     if (heatJsonInt  (b, "mode",     v))  hMode    = (int)v;
     if (heatJsonInt  (b, "pin",      v))  hPin     = (int)v;
+    if (heatJsonInt  (b, "sensor_pin", v)) hSensorPin = (int)v;
     if (heatJsonInt  (b, "level",    v))  hLevel   = (int)v;
     if (heatJsonInt  (b, "reduce",   v))  hReduce  = (int)v;
     if (heatJsonInt  (b, "stop_dly", v))  hStopDly = (int)v;
@@ -822,6 +877,10 @@ void heatSetup(WebServer *server) {
     if (heatJsonFloat(b, "min_volt", f))  hMinVolt = f;
     if (heatJsonBool (b, "inject",   bo)) hInject  = bo;
     heatClamp();
+    if (hSensorPin != oldSensorPin) {
+      hSensorValid = false;
+      hSensorConverting = false;
+    }
 
     // Alles, was den Pegel am Pin aendern kann, zuerst auf "aus" fahren.
     // Wuerde man bei laufender PWM den Pin wechseln oder invertieren, stuende
