@@ -21,3 +21,4 @@
 2026-10-15 00:12    1.5.2      43a8f6d         5bef3593bac8a80a   firmware-43a8f6d-5bef3593bac8a80a.elf.gz
 2026-12-04 22:45    1.5.3      43a8f6d         f09878a2ab93aed2   firmware-43a8f6d-f09878a2ab93aed2.elf.gz
 2026-12-04 23:26    1.5.4      43a8f6d         c2f07566ddf2294d   firmware-43a8f6d-c2f07566ddf2294d.elf.gz
+2026-12-04 23:38    1.5.3      43a8f6d         819d560ab735cac0   firmware-43a8f6d-819d560ab735cac0.elf.gz

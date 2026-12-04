@@ -836,22 +836,38 @@ static bool downloadGithubAsset(const String &release, const char *name,
     return fail("no response stream");
   }
   uint8_t buffer[1024];
+  constexpr uint32_t idleTimeoutMs = 12000;
+  uint32_t lastData = millis();
   for (int offset = 0; offset < size;) {
-    size_t count = min((int)sizeof(buffer), size - offset);
-    uint8_t *data = filesystem ? filesystem + offset : buffer;
-    if (stream->readBytes(data, count) != count) {
-      if (app) esp_ota_abort(firmware);
-      return fail("download interrupted");
+    int available = stream->available();
+    int received = 0;
+    if (available > 0) {
+      int count = min(available, min((int)sizeof(buffer), size - offset));
+      received = stream->read(buffer, count);
     }
-    if (app) {
-      esp_err_t result = esp_ota_write(firmware, data, count);
+    if (received <= 0) {
+      // The TLS client can have no bytes ready between records even while connected.
+      bool connected = stream->connected();
+      if (!connected || millis() - lastData >= idleTimeoutMs) {
+        if (app) esp_ota_abort(firmware);
+        const char *reason = connected ? "download timed out" : "connection closed";
+        return fail(String(reason) + " after " + String(offset) + "/" + String(size) + " bytes");
+      }
+      delay(2);
+      continue;
+    }
+    if (filesystem) {
+      memcpy(filesystem + offset, buffer, received);
+    } else {
+      esp_err_t result = esp_ota_write(firmware, buffer, received);
       if (result != ESP_OK) {
         esp_ota_abort(firmware);
         return fail(esp_err_to_name(result));
       }
     }
-    offset += count;
-    blackboxHeartbeat = millis();
+    offset += received;
+    lastData = millis();
+    blackboxHeartbeat = lastData;
   }
   if (app) {
     esp_err_t result = esp_ota_end(firmware);
