@@ -966,7 +966,11 @@ static String fetchUpdateVersion(String url, String &error) {
     }
   }
 
-  if (!ok) error = "HTTP " + String(code) + " after " + String(MAX_TRIES) + " attempts";
+  if (!ok) {
+    error = code == HTTP_CODE_OK ? String("Empty response") : "HTTP " + String(code);
+    if (code < 0) error += " (" + HTTPClient::errorToString(code) + ")";
+    error += " after " + String(MAX_TRIES) + " attempts";
+  }
   return ver;
 }
 
@@ -981,6 +985,41 @@ static String fetchGithubWebVersion(const String &release, String &error) {
     return "";
   }
   return version;
+}
+
+static bool parseReleaseVersion(const String &version, unsigned long (&parts)[3]) {
+  char trailing;
+  return strspn(version.c_str(), "0123456789.") == version.length() &&
+         sscanf(version.c_str(), "%lu.%lu.%lu%c", &parts[0], &parts[1], &parts[2], &trailing) == 3;
+}
+
+static void checkGithubUpdate() {
+  String release = resolveGithubRelease();
+  if (release.isEmpty()) {
+    updateState.error = "Could not resolve latest GitHub release";
+    return;
+  }
+  String candidate = fetchUpdateVersion(release + "version.txt", updateState.error);
+  if (updateState.error.length()) {
+    updateState.error = "version.txt: " + updateState.error;
+    return;
+  }
+
+  unsigned long available[3], installed[3];
+  if (!parseReleaseVersion(candidate, available) || !parseReleaseVersion(FIRMWARE_VERSION, installed)) {
+    updateState.error = "Invalid firmware release version";
+    return;
+  }
+  for (size_t i = 0; i < 3; ++i) {
+    if (available[i] < installed[i]) return;
+    if (available[i] > installed[i]) break;
+  }
+
+  String webVersion = fetchGithubWebVersion(release, updateState.error);
+  if (updateState.error.length()) return;
+  updateState.availableVersion = candidate;
+  updateState.availableWebVersion = webVersion;
+  if (candidate != FIRMWARE_VERSION || webVersion != installedWebVersion()) checkedGithubRelease = release;
 }
 
 static String updateStatusJson() {
@@ -1007,20 +1046,11 @@ void handleApiUpdateCheck() {
   if (WiFi.status()!=WL_CONNECTED){otaServer.send(400,"application/json","{\"error\":\"WiFi only\"}");return;}
   checkedGithubRelease = "";
   updateState = {};
-  const bool github = usesGithubUpdate();
-  const String release = github ? resolveGithubRelease() : String();
-  if (github && release.isEmpty()) {
-    updateState.error = "Could not resolve latest GitHub release";
+  if (usesGithubUpdate()) {
+    checkGithubUpdate();
   } else {
-    const String versionUrl = github ? release + "version.txt" : cfg_version_url;
-    if (versionUrl.isEmpty()) updateState.error = "No version URL";
-    else updateState.availableVersion = fetchUpdateVersion(versionUrl, updateState.error);
-    if (github) {
-      String webError;
-      updateState.availableWebVersion = fetchGithubWebVersion(release, webError);
-      if (updateState.error.isEmpty()) updateState.error = webError;
-      if (updateState.error.isEmpty()) checkedGithubRelease = release;
-    }
+    if (cfg_version_url.isEmpty()) updateState.error = "No version URL";
+    else updateState.availableVersion = fetchUpdateVersion(cfg_version_url, updateState.error);
   }
   otaServer.send(updateState.error.isEmpty() ? 200 : 502, "application/json", updateStatusJson());
 }
@@ -1029,18 +1059,17 @@ void handleApiUpdateInstall() {
   if (WiFi.status()!=WL_CONNECTED){otaServer.send(400,"text/plain","WiFi only");return;}
   if (cfg_update_url.isEmpty()){otaServer.send(400,"text/plain","No URL");return;}
   if (usesGithubUpdate()) {
-    String release = checkedGithubRelease;
-    String webVersion = updateState.availableWebVersion;
-    String error;
-    if (release.isEmpty()) {
-      release = resolveGithubRelease();
-      if (release.isEmpty()) error = "Could not resolve latest GitHub release";
-      else webVersion = fetchGithubWebVersion(release, error);
+    if (checkedGithubRelease.isEmpty()) {
+      updateState = {};
+      checkGithubUpdate();
+      if (checkedGithubRelease.isEmpty()) {
+        if (updateState.error.length()) otaServer.send(502, "text/plain", updateState.error);
+        else otaServer.send(409, "text/plain", "No GitHub update available");
+        return;
+      }
     }
-    if (error.isEmpty()) {
-      ledsOff();
-      error = installGithubUpdate(release, webVersion);
-    }
+    ledsOff();
+    String error = installGithubUpdate(checkedGithubRelease, updateState.availableWebVersion);
     updateState.error = error;
     if (error.length()) {
       otaServer.send(502, "text/plain", error);
