@@ -1,6 +1,7 @@
 #include "leds.h"
 #include "webui.h"
 #include "debuglog.h"
+#include "heater.h"
 #include <Arduino.h>
 #include <Adafruit_NeoPixel.h>
 #include <Preferences.h>
@@ -1656,6 +1657,15 @@ void ledsSetup(WebServer *server) {
   });
 
   ledServer->on("/api/led/hw", HTTP_POST, [](){
+    for (int i = 0; i < channelCount; i++) {
+      String key = "p" + String(i);
+      if (!ledServer->hasArg(key.c_str())) continue;
+      int pin = min(ledServer->arg(key.c_str()).toInt(), (long)PIN_MAX);
+      if (heatStepdownUsesPin(pin)) {
+        ledServer->send(400, "text/plain", "GPIO durch Stepdown belegt");
+        return;
+      }
+    }
     for (int i = 0; i < channelCount; i++) {
       String pk = "p" + String(i), nk = "n" + String(i), ok = "o" + String(i);
       if (ledServer->hasArg(pk.c_str())) ch[i].pin        = ledServer->arg(pk.c_str()).toInt();

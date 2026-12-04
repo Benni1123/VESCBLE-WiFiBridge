@@ -217,9 +217,17 @@
         <div class="info-note" id="lbl-heat-hw-note"></div>
       </div>
       <div class="info-note" id="lbl-heat-note">
-        Shows the Heater tab and the /heat page. Without the checkbox the module stays silent and drives no GPIO. Settings are kept.
+        Shows the Heater tab and enables grip heating. Settings are kept when disabled.
       </div>
-
+    </div>
+    <div class="section">
+      <h3>Stepdown</h3>
+      <label for="heat_stepdown_pin" id="lbl-heat-stepdown-pin">Stepdown GPIO (-1 = unused)</label>
+      <input type="number" id="heat_stepdown_pin" min="-1" max="48" step="1" placeholder="-1"
+             style="width:100%;padding:8px 10px;background:var(--bg3);border:1px solid var(--border);border-radius:4px;color:var(--text);font:inherit">
+      <div style="margin-top:10px">
+        <button type="button" class="btn sm" onclick="location.href='/heat'" id="lbl-stepdown-test">Test stepdown</button>
+      </div>
     </div>
     <div class="section">
       <h3 id="lbl-bk-title">Backup</h3>
@@ -270,7 +278,7 @@
       <div class="ep"><span class="method get">GET</span><a class="path" href="/api/info" target="_blank">/api/info</a><div class="desc">Device status, VESC data, WiFi/BLE state</div></div>
       <div class="ep"><span class="method get">GET</span><a class="path" href="/api/config" target="_blank">/api/config</a><div class="desc">All configuration values</div></div>
       <div class="ep"><span class="method get">GET</span><a class="path" href="/api/update/status" target="_blank">/api/update/status</a><div class="desc">Firmware version info</div></div>
-      <div class="ep"><span class="method get">GET</span><a class="path" href="/api/update/check" target="_blank">/api/update/check</a><div class="desc">Fetch version.txt and compare</div></div>
+      <div class="ep"><span class="method get">GET</span><a class="path" href="/api/update/check" target="_blank">/api/update/check</a><div class="desc">Compare firmware and Web UI versions</div></div>
       <div class="ep"><span class="method get">GET</span><a class="path" href="/api/wifi/scan" target="_blank">/api/wifi/scan</a><div class="desc">Scan WiFi networks</div></div>
       <div class="ep"><span class="method get">GET</span><a class="path" href="/api/wifi/disconnect-reasons" target="_blank">/api/wifi/disconnect-reasons</a><div class="desc">All ESP-IDF WiFi disconnect reason numbers and names</div></div>
       <div class="ep"><span class="method get">GET</span><a class="path" href="/api/uart/log" target="_blank">/api/uart/log</a><div class="desc">UART debug log (requires debug mode)</div></div>
@@ -291,7 +299,7 @@
       <div class="ep"><span class="method post">POST</span><span class="path">/api/blackbox/clear</span><div class="desc">Delete the black box report from flash</div></div>
       <div class="ep"><span class="method post">POST</span><span class="path">/api/logship/clear</span><div class="desc">Discard all buffered log lines</div></div>
       <div class="ep"><span class="method post">POST</span><span class="path">/api/restore</span><div class="desc">Restore a backup (multipart/form-data, field: backup) and restart</div></div>
-      <div class="ep"><span class="method post">POST</span><span class="path">/api/update/install</span><div class="desc">Download and flash from update_url</div></div>
+      <div class="ep"><span class="method post">POST</span><span class="path">/api/update/install</span><div class="desc">Install firmware and Web UI from the GitHub release</div></div>
       <div class="ep"><span class="method post">POST</span><span class="path">/api/ap/start</span><div class="desc">Manually start or repair the access point (debug test)</div></div>
       <div class="ep"><span class="method post">POST</span><span class="path">/api/time?epoch=...&amp;source=app</span><div class="desc">Set Unix time; source may be supplied as query parameter or JSON field</div></div>
       <div class="ep"><span class="method post">POST</span><span class="path">/api/restart</span><div class="desc">Restart the ESP</div></div>
@@ -434,6 +442,8 @@ function applyTranslations(){
   s('lbl-heat-hw-note',     'GPIO and PWM frequency of the heater. Power, ERPM threshold, stop behaviour, inversion and low-voltage cutoff stay on the heater page. -1 = no GPIO.', 'GPIO und PWM-Frequenz der Heizung. Leistung, ERPM-Schwelle, Halteverhalten, Invertierung und Unterspannungsabschaltung bleiben auf der Heizungsseite. -1 = kein GPIO.');
   s('lbl-heat-title',       'Grip heater',                                  'Griffheizung');
   s('lbl-heat-enabled',     'Enable grip heater',                           'Griffheizung aktivieren');
+  s('lbl-heat-stepdown-pin','Stepdown GPIO (-1 = unused)',                  'Stepdown-GPIO (-1 = nicht belegt)');
+  s('lbl-stepdown-test',    'Test stepdown',                                'Stepdown testen');
   s('lbl-lship-slots',      'Buffer size (takes effect after restart)',      'Puffergroesse (greift nach Neustart)');
   s('opt-ls-auto',          'Automatic',                                    'Automatisch');
   s('opt-ls-off',           'Off (no buffer)',                              'Aus (kein Puffer)');
@@ -451,7 +461,7 @@ function applyTranslations(){
   s('lbl-bb-show',          'Show black box',                               'Blackbox anzeigen');
   s('lbl-heat-inject',      'Grip heater: inject status request while a client is connected', 'Griffheizung: Statusabfrage einstreuen, wenn ein Client verbunden ist');
   s('lbl-heat-inject-note', 'While VESC Tool or the app is connected, the bridge forwards all UART traffic and cannot read it for itself. With this on, the bridge sends its own COMM_GET_VALUES request so the heater keeps getting ERPM. The reply also reaches the client, which VESC Tool normally handles without trouble. Turn it off if the client misbehaves \u2014 everything else about the heater keeps working. No effect during a firmware upload through the bridge: nothing is injected while the client is talking.', 'Solange VESC Tool oder die App verbunden ist, leitet die Bruecke den gesamten UART-Verkehr weiter und kann ihn nicht selbst lesen. Mit Haken schickt die Bruecke eine eigene COMM_GET_VALUES-Abfrage, damit die Heizung weiter ERPM bekommt. Die Antwort geht zusaetzlich an den Client; VESC Tool verkraftet das normalerweise. Haken raus, wenn der Client zickt \u2014 alles andere an der Heizung laeuft weiter. Waehrend eines Firmware-Uploads durch die Bruecke passiert ohnehin nichts: solange der Client redet, wird nicht eingestreut.');
-  s('lbl-heat-note',        'Shows the Heater tab and the /heat page. Without the checkbox the module stays silent and drives no GPIO. Settings are kept.', 'Zeigt den Heizungs-Reiter und die Seite /heat. Ohne Haken ist das Modul still und steuert keinen GPIO. Die Einstellungen bleiben erhalten.');
+  s('lbl-heat-note',        'Shows the Heater tab and enables grip heating. Settings are kept when disabled.', 'Zeigt den Heizungsreiter und aktiviert die Griffheizung. Beim Deaktivieren bleiben die Einstellungen erhalten.');
   s('lbl-erpm-title',       'Movement Detection',                           'Bewegungserkennung');
   s('lbl-erpm-power',       'ERPM threshold to wake BLE/WiFi when riding', 'ERPM-Schwelle zum Aufwecken von BLE/WLAN beim Fahren');
   s('lbl-erpm-hint',        'When BLE Auto mode or AP Auto mode is active and has switched off after the idle timeout, riding above this ERPM value switches BLE/AP back on. Higher value = needs faster riding to wake.', 'Wenn BLE-Auto-Modus oder AP-Auto-Modus aktiv ist und sich nach dem Timeout abgeschaltet hat, schaltet das \u00dcberschreiten dieses ERPM-Werts beim Fahren BLE/WLAN wieder ein. H\u00f6herer Wert = schnelleres Fahren n\u00f6tig zum Aufwecken.');
@@ -803,32 +813,51 @@ function clearCoreDump(){
   }).catch(function(){ alert(de()?'Server nicht erreichbar':'Server unreachable'); });
 }
 
+function renderUpdateStatus(d){
+  function row(label,current,available,changed){
+    return '<div class="info-row"><span>'+label+'</span><span class="info-val">'+
+      esc(current||(de()?'unbekannt':'unknown'))+
+      (available?' → '+esc(available)+(changed?' ('+(de()?'Update':'update')+')':''):'')+'</span></div>';
+  }
+  document.getElementById('updateInfo').innerHTML=
+    row('ESP-Firmware',d.current,d.available,d.firmware_update_available)+
+    row(de()?'Weboberfläche':'Web UI',d.webui_release_current,d.webui_release_available,d.webui_update_available)+
+    (d.error?'<div style="color:var(--err);margin-top:6px">'+esc(d.error)+'</div>':'')+
+    (!d.update_url&&!d.error?'<div style="color:var(--text3);margin-top:6px">'+(de()?'Kein Update-Server':'No update server configured')+'</div>':'');
+}
+
 function loadUpdateStatus(){
-  fetch('/api/update/status').then(function(r){return r.json();}).then(function(d){
-    document.getElementById('updateInfo').innerHTML=
-      '<div class="info-row"><span>'+(de()?'Version':'Version')+'</span><span class="info-val">'+d.current+'</span></div>'+
-      (d.available?'<div class="info-row"><span>Server</span><span class="info-val">'+d.available+'</span></div>':'')+
-      (d.error?'<div style="color:var(--err);margin-top:6px">'+d.error+'</div>':'')+
-      (!d.update_url?'<div style="color:var(--text3);margin-top:6px">'+(de()?'Kein Update-Server':'No update server configured')+'</div>':'');
-  }).catch(function(){});
+  fetch('/api/update/status').then(function(r){return r.json();}).then(renderUpdateStatus).catch(function(){});
 }
 
 function checkUpdate(){
-  var msg=document.getElementById('updateMsg'),btn=document.getElementById('checkBtn');
-  msg.className='msg';msg.style.display='none';btn.disabled=true;btn.textContent=de()?'Prüfe...':'Checking...';
+  var msg=document.getElementById('updateMsg'),btn=document.getElementById('checkBtn'),install=document.getElementById('installBtn');
+  msg.className='msg';btn.disabled=true;btn.textContent=de()?'Prüfe...':'Checking...';
+  install.style.display='none';
   fetch('/api/update/check').then(function(r){return r.json();}).then(function(d){
+    if(d.current) renderUpdateStatus(d);
+    if(d.error) throw new Error(d.error);
+    msg.textContent=d.update_available?(de()?'Update verfügbar.':'Update available.'):(de()?'Aktuell.':'Up to date.');
+    msg.className='msg ok';
+    install.style.display=d.update_available?'block':'none';
+  }).catch(function(e){
+    msg.textContent=e.message;msg.className='msg err';
+  }).finally(function(){
     btn.disabled=false;btn.textContent=de()?'Auf Updates prüfen':'Check for Updates';
-    document.getElementById('updateInfo').innerHTML='<div class="info-row"><span>'+(de()?'Aktuell':'Current')+'</span><span class="info-val">'+d.current+'</span></div><div class="info-row"><span>Server</span><span class="info-val">'+d.available+'</span></div>';
-    if(d.update_available){msg.textContent=de()?'Neue Version!':'New version!';msg.className='msg ok';document.getElementById('installBtn').style.display='block';}
-    else if(d.error){msg.textContent='Error: '+d.error;msg.className='msg err';}
-    else{msg.textContent=de()?'Aktuell.':'Up to date.';msg.className='msg ok';document.getElementById('installBtn').style.display='none';}
-  }).catch(function(){btn.disabled=false;msg.textContent='Error';msg.className='msg err';});
+  });
 }
 
 function installUpdate(){
   var msg=document.getElementById('updateMsg'),btn=document.getElementById('installBtn');
-  btn.disabled=true;msg.textContent=de()?'Installiere...':'Installing...';msg.className='msg ok';
-  fetch('/api/update/install',{method:'POST'}).then(function(){msg.textContent=de()?'Neustart...':'Restarting...';setTimeout(function(){location.reload();},15000);}).catch(function(){msg.textContent='Error';msg.className='msg err';btn.disabled=false;});
+  var check=document.getElementById('checkBtn');
+  btn.disabled=true;check.disabled=true;msg.textContent=de()?'Lade und installiere...':'Downloading and installing...';msg.className='msg ok';
+  fetch('/api/update/install',{method:'POST'}).then(async function(r){
+    if(!r.ok) throw new Error(await r.text());
+    msg.textContent=de()?'Neustart...':'Restarting...';
+    setTimeout(function(){location.reload();},15000);
+  }).catch(function(e){
+    msg.textContent=e.message;msg.className='msg err';btn.disabled=false;check.disabled=false;
+  });
 }
 
 function scanWifi(){
@@ -1072,6 +1101,8 @@ function loadModHw(){
     var pe = document.getElementById('heat_pin'), fe = document.getElementById('heat_freq');
     if (pe && document.activeElement !== pe) pe.value = d.pin;
     if (fe && document.activeElement !== fe) fe.value = d.freq;
+    var se = document.getElementById('heat_stepdown_pin');
+    if (document.activeElement !== se) se.value = (d.stepdown_pin === undefined) ? -1 : d.stepdown_pin;
   }).catch(function(){});
 }
 
@@ -1106,6 +1137,11 @@ function modHwConflict(){
       used[hp] = name;
     }
   }
+  var sp = Number(document.getElementById('heat_stepdown_pin').value || '-1');
+  if (sp >= 0){
+    if (used[sp] !== undefined) return 'GPIO '+sp+': Stepdown / '+used[sp];
+    if (heatCfgCache && sp === heatCfgCache.sensor_pin) return 'GPIO '+sp+': Stepdown / DS18B20';
+  }
   return '';
 }
 
@@ -1136,7 +1172,8 @@ function saveModHw(){
       // ein eingestellter Wert bei jedem Speichern auf 0 fallen, nur weil der
       // API-Bereich gesperrt ist.
       var url = '/api/led/hw?'+qs.join('&') + (document.getElementById('led_ka_row').style.display !== 'none' ? '&ka='+ka : '');
-      return fetch(url,{method:'POST'}).then(function(){
+      return fetch(url,{method:'POST'}).then(function(r){
+        if (!r.ok) return r.text().then(function(message){throw new Error(message);});
         var more = [];
         for (var j = 0; j < n; j++){
           var on = document.getElementById('ledsy'+j).checked ? 1 : 0;
@@ -1147,15 +1184,28 @@ function saveModHw(){
       });
     }));
   }
+  var stepdownValue = document.getElementById('heat_stepdown_pin').value;
+  var heatHw = {};
+  if (stepdownValue !== '' && (!heatCfgCache || Number(stepdownValue) !== heatCfgCache.stepdown_pin)){
+    heatHw.stepdown_pin = Number(stepdownValue);
+  }
   if (document.getElementById('heat_enabled').checked){
     var hp = parseInt(document.getElementById('heat_pin').value);
     var hf = parseInt(document.getElementById('heat_freq').value);
     if (isNaN(hp)) hp = -1;
     if (isNaN(hf)) hf = 200;
-    jobs.push(fetch('/api/heat',{method:'POST',headers:{'Content-Type':'application/json'},
-                                 body:JSON.stringify({pin:hp, freq:hf})}));
+    heatHw.pin = hp;
+    heatHw.freq = hf;
   }
-  return Promise.all(jobs).catch(function(){});
+  if (Object.keys(heatHw).length){
+    jobs.push(fetch('/api/heat',{method:'POST',headers:{'Content-Type':'application/json'},
+                                 body:JSON.stringify(heatHw)})
+      .then(function(r){return r.json();}).then(function(d){
+        if (!d.ok && !d.heat) throw new Error(d.err || (de()?'Fehler beim Speichern':'Error saving'));
+        if (d.heat) heatCfgCache = d.heat;
+      }));
+  }
+  return Promise.all(jobs);
 }
 
 function showToast(msg, ok, duration){
@@ -1183,6 +1233,11 @@ function showToast(msg, ok, duration){
 function saveConfig(){
   if(document.getElementById('ble_pin_enabled').checked && !/^\d{6}$/.test(document.getElementById('ble_pin').value)){
     alert(de()?'BLE-PIN muss genau 6 Ziffern haben. F\u00fchrende Nullen sind erlaubt, z.B. 001234.':'BLE PIN must be exactly 6 digits. Leading zeros are allowed, e.g. 001234.');
+    return;
+  }
+  var stepdownInput = document.getElementById('heat_stepdown_pin');
+  if (!stepdownInput.checkValidity()){
+    stepdownInput.reportValidity();
     return;
   }
   // GPIO-Kollisionen abfangen, BEVOR irgendetwas gespeichert wird. Zwei
@@ -1250,7 +1305,7 @@ function saveConfig(){
         }
       });
     }).catch(function(){showToast('Connection error',false,4000);});
-  });
+  }).catch(function(e){showToast(e.message || (de()?'Fehler beim Speichern':'Error saving'),false,6000);});
 }
 
 // Griffheizung: Einstreuen der Statusabfrage ein-/ausschalten. Laeuft ueber

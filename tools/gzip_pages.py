@@ -36,6 +36,7 @@
 # pyright: reportUndefinedVariable=false
 
 import gzip
+import hashlib
 import os
 import re
 
@@ -52,10 +53,8 @@ def c_name(stem):
     return re.sub(r"[^A-Za-z0-9]", "_", stem).upper() + "_PAGE_GZ"
 
 
-def build_one(path):
+def build_one(path, raw):
     stem = os.path.splitext(os.path.basename(path))[0]
-    with open(path, "rb") as fh:
-        raw = fh.read()
 
     # mtime=0: ohne das steckt der Zeitstempel im gzip-Kopf, und die Datei
     # aendert sich bei jedem Build — das wuerde jedes Mal eine neue
@@ -116,9 +115,36 @@ def build_one(path):
              len(raw), len(packed), 100.0 - 100.0 * len(packed) / len(raw)))
 
 
+def write_version(path, value):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if os.path.isfile(path):
+        with open(path, "r", encoding="ascii") as fh:
+            if fh.read() == value:
+                return
+    with open(path, "w", encoding="ascii") as fh:
+        fh.write(value)
+
+
 if not os.path.isdir(WEB_DIR):
     print("Seiten: kein web/-Verzeichnis - nichts zu packen")
 else:
+    digest = hashlib.sha256()
     for f in sorted(os.listdir(WEB_DIR)):
         if f.endswith((".html", ".css", ".js")):
-            build_one(os.path.join(WEB_DIR, f))
+            path = os.path.join(WEB_DIR, f)
+            with open(path, "rb") as source:
+                raw = source.read()
+            build_one(path, raw)
+            digest.update(f.encode("utf-8") + b"\0" + hashlib.sha256(raw).digest())
+
+    version = digest.hexdigest()[:16]
+    env.Append(CPPDEFINES=[("WEBUI_VERSION", '\\"%s\\"' % version)])
+
+    write_version(os.path.join(DATA_DIR, "webui-version.txt"), version)
+    write_version(os.path.join(env.subst("$BUILD_DIR"), "webui-version.txt"), version)
+
+    with open(os.path.join(SRC_DIR, "version.h"), encoding="utf-8") as source:
+        release = re.search(r'FIRMWARE_VERSION\s+"(\d+\.\d+\.\d+)"', source.read())
+    if not release:
+        raise RuntimeError("Keine gültige FIRMWARE_VERSION in src/version.h")
+    write_version(os.path.join(DATA_DIR, "webui-release.txt"), release.group(1))

@@ -43,9 +43,20 @@
     <div class="tab" onclick="location.href='/?tab=ota'">OTA Flash</div>
     <div class="tab" id="tab-api-link" onclick="location.href='/?tab=api'">API</div>
     <div class="tab" id="tab-leds-link" onclick="location.href='/leds'">LED</div>
-    <div class="tab active" onclick="location.href='/heat'" id="tab-heat">Heizung</div>
+    <div class="tab active" onclick="location.href='/heat'" id="tab-heat">Stepdown</div>
   </div>
 
+  <div class="section">
+    <h3>Stepdown</h3>
+    <label class="checkbox-row">
+      <input type="checkbox" id="stepdown" onchange="setStepdown()" disabled>
+      <span id="lbl-stepdown">Stepdown einschalten</span>
+    </label>
+    <div id="stepdownStatus" style="font-size:12px;color:var(--text2)" aria-live="polite"></div>
+    <div class="err" id="stepdownError" style="display:none" role="alert"></div>
+  </div>
+
+  <div id="heaterControls" hidden>
   <div class="section">
     <h3 id="lbl-state">Status</h3>
     <div class="state">
@@ -60,7 +71,6 @@
       </div>
     </div>
     <div class="err" id="pinErr" style="display:none"></div>
-    <div class="warn" id="heatDisabled" style="display:none"></div>
   </div>
 
   <div class="section">
@@ -144,6 +154,7 @@
       <button class="btn" onclick="test(0)" id="btn-stop">Stopp</button>
     </div>
   </div>
+  </div>
 </div>
 
 <script>
@@ -157,10 +168,10 @@ var FMIN=100, FMAX=20000;
 
 function tr(){
   var s=function(id,d,e){var el=gid(id);if(el)el.textContent=L(d,e);};
-  s('tab-heat','Heizung','Heater');
   s('lbl-state','Status','Status');
   s('lbl-mode-t','Betrieb','Operation');
   s('lbl-mode','Modus','Mode');
+  s('lbl-stepdown','Stepdown einschalten','Turn stepdown on');
   s('opt-m0','Aus','Off');
   s('opt-m1','An (immer)','On (always)');
   s('opt-m2','Auto (nur beim Fahren)','Auto (only while riding)');
@@ -198,9 +209,6 @@ function tr(){
   s('lbl-test-sec','Dauer (s)','Duration (s)');
   s('btn-test','Test starten','Start test');
   s('btn-stop','Stopp','Stop');
-  var hd=gid('heatDisabled');
-  if(hd) hd.innerHTML=L('<b>In der Konfiguration abgeschaltet.</b> Diese Seite laesst sich einstellen, es wird aber nichts geschaltet. Haken setzen unter Config \u2192 Griffheizung.',
-                        '<b>Disabled in configuration.</b> This page can be set up, but nothing is switched. Tick the box under Config \u2192 Grip heater.');
   var g=gid('lbl-gate');
   if(g) g.innerHTML=L('<b>Pflicht in der Schaltung:</b> 10 kΩ Pulldown vom Gate des MOSFET nach Masse. Beim Neustart, bei einem Absturz und in den ersten Millisekunden nach dem Einschalten ist der GPIO Eingang — ohne Pulldown entscheidet dann Zufall, ob die Heizung laeuft. Der Code kann das nicht absichern, der Widerstand schon.',
                       '<b>Required in your wiring:</b> a 10 kΩ pulldown from the MOSFET gate to ground. During a restart, a crash and the first milliseconds after power-on the GPIO is an input — without the pulldown, chance decides whether the heater runs. Code cannot guarantee this, the resistor can.');
@@ -241,6 +249,39 @@ var dragging=false;
 // Sperre bliebe fuer immer stehen.
 window.addEventListener('pointerup',function(){dragging=false;});
 window.addEventListener('pointercancel',function(){dragging=false;});
+
+var stepdownPending=false, stepdownRequest=0, stepdownState;
+function fillStepdown(d){
+  stepdownState=d;
+  gid('stepdown').checked=d.stepdown_on===true;
+  gid('stepdown').disabled=stepdownPending || !d.stepdown_ready;
+  gid('stepdownStatus').textContent=d.stepdown_ready
+    ? 'GPIO '+d.stepdown_pin+' · '+(d.stepdown_on?L('An','On'):L('Aus','Off'))
+    : d.stepdown_error || L('GPIO unter Config → Stepdown einstellen.','Set a GPIO under Config → Stepdown.');
+}
+
+function setStepdown(){
+  var on=gid('stepdown').checked;
+  var error=gid('stepdownError');
+  error.style.display='none';
+  stepdownPending=true;
+  ++stepdownRequest;
+  fillStepdown(stepdownState);
+  fetch('/api/heat/stepdown',{method:'POST',headers:{'Content-Type':'application/json'},
+                             body:JSON.stringify({on:on})})
+    .then(function(r){
+      if(!r.ok) throw new Error();
+      return r.json();
+    }).then(function(d){
+      stepdownState=d.heat;
+    }).catch(function(){
+      error.textContent=L('Stepdown konnte nicht geschaltet werden.','Could not switch the stepdown.');
+      error.style.display='';
+    }).finally(function(){
+      stepdownPending=false;
+      fillStepdown(stepdownState);
+    });
+}
 
 function fill(d){
   FMIN=d.freq_min||100; FMAX=d.freq_max||20000;
@@ -294,6 +335,7 @@ function fill(d){
 }
 
 function status(){
+  var stepdownVersion=stepdownRequest;
   fetch('/api/info',{cache:'no-store'}).then(function(r){return r.json();}).then(function(d){
     gid('statusBar').textContent=(d.mode==='ap'&&!d.ssid)?'AP: '+d.ip:'WiFi: '+d.ssid+' ('+d.ip+')';
     eggOff = (d.egg === false);
@@ -303,9 +345,12 @@ function status(){
     // Reiter des anderen Moduls einblenden, wenn es aktiv ist. Beide Schalter
     // stehen in /api/info, das hier ohnehin geholt wird.
     modsApply(d.leds_enabled===true, true);   // Heizungsreiter ist hier aktiv
-    var hw=gid('heatDisabled');
-    if(hw) hw.style.display=(d.heat_enabled===false)?'':'none';
-    if(d.heat) fill(d.heat);
+    gid('heaterControls').hidden=d.heat_enabled!==true;
+    gid('tab-heat').textContent=d.heat_enabled===true?L('Heizung','Heater'):'Stepdown';
+    if(d.heat){
+      fill(d.heat);
+      if(!stepdownPending && stepdownVersion===stepdownRequest) fillStepdown(d.heat);
+    }
   }).catch(function(){});
 }
 

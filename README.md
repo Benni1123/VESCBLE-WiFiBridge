@@ -230,12 +230,12 @@ WS2812B, WS2815 and similar 800 kHz WS28xx strips can be configured in the LED p
 
 The complete firmware image can be flashed directly to the ESP32-S3 using **ESPHome Web**.
 
-1. Download `firmware-full.bin` from the latest GitHub release.
+1. Download `firmware_full.bin` from the latest GitHub release.
 2. Open [ESPHome Web](https://web.esphome.io/) in a browser with Web Serial support.
 3. Connect the ESP32-S3 to the computer by USB.
 4. Click **Connect** and select the ESP32-S3 serial device.
 5. Choose **Install**.
-6. Select the downloaded `firmware-full.bin` file.
+6. Select the downloaded `firmware_full.bin` file.
 7. Wait until flashing is complete, then restart the board.
 
 Latest release:
@@ -247,10 +247,10 @@ https://github.com/Benni1123/VESCBLE-WiFiBridge/releases/latest
 Direct full-firmware download:
 
 ```text
-https://github.com/Benni1123/VESCBLE-WiFiBridge/releases/latest/download/firmware-full.bin
+https://github.com/Benni1123/VESCBLE-WiFiBridge/releases/latest/download/firmware_full.bin
 ```
 
-Use `firmware-full.bin` for a clean first installation or full recovery. Build the filesystem first with `pio run -e esp32-s3 -t buildfs`, then build the firmware so the merged image includes `spiffs.bin`. For normal OTA updates after installation, use `firmware.bin`.
+Use the full image for a clean first installation or full recovery. The normal `esp32-s3` build produces `spiffs.bin` and includes it in the merged image. For normal OTA updates after installation, use the OTA tab or upload `firmware-slim.bin` manually.
 
 ### Method 2: Build and upload with PlatformIO
 
@@ -259,7 +259,7 @@ Use `firmware-full.bin` for a clean first installation or full recovery. Build t
 3. Clone or download this repository.
 4. Open the project directory in PlatformIO.
 5. Select an **ESP32-S3** board configuration matching your hardware.
-6. Build and upload the project.
+6. Click **Build** in PlatformIO. The `esp32-s3` build produces `spiffs.bin` before packaging the firmware images. Upload separately.
 
 Required libraries include:
 
@@ -447,10 +447,10 @@ The slim firmware stores 56,389 bytes of compressed web pages in the existing SP
      -F "firmware=@.pio/build/esp32-s3/firmware-slim.bin"
    ```
 
-After migration, regular firmware updates use `firmware-slim.bin`. The migration image is named `firmware-migrate.bin`; both are emitted beside PlatformIO's generic `firmware.bin`. When web assets change, rebuild and upload `spiffs.bin` through `/filesystem/update` as well. Keep the SPIFFS image and application from the same source revision.
+After migration, releases containing both images can be installed from the OTA tab in one operation. For manual updates, use `firmware-slim.bin` and upload `spiffs.bin` through `/filesystem/update` when web assets change. Keep both images from the same source revision.
 
 > [!IMPORTANT]
-> Use `firmware.bin` for OTA. Use `firmware-full.bin` for the initial USB/Web Serial installation or complete recovery.
+> Use `firmware-slim.bin` for OTA. Use `firmware_full.bin` for the initial USB/Web Serial installation or complete recovery.
 
 > [!NOTE]
 > Configure only update URLs that you trust. Firmware updates are not cryptographically signed by the device.
@@ -468,7 +468,7 @@ Replace `<bridge-ip>` with the LAN or AP address of the ESP32-S3.
 | `/api/info` | Device status, WiFi/BLE state, VESC data and diagnostics |
 | `/api/config` | Current configuration |
 | `/api/update/status` | Current and available firmware versions |
-| `/api/update/check` | Download `version.txt` and compare versions |
+| `/api/update/check` | Compare the installed firmware and Web UI with the GitHub release |
 | `/api/wifi/scan` | Scan nearby WiFi networks |
 | `/api/wifi/disconnect-reasons` | List known ESP-IDF WiFi disconnect reason numbers and names |
 | `/api/debug/status` | Current debug state and filter mask |
@@ -628,16 +628,22 @@ A release normally contains:
 
 | File | Purpose |
 |---|---|
-| `firmware-full.bin` | First installation or complete recovery using USB/Web Serial |
-| `firmware.bin` | Normal OTA update through the web interface or API |
-| `version.txt` | Version value used by the update checker |
+| `firmware_full.bin` | First installation or complete recovery using USB/Web Serial |
+| `firmware-slim.bin` | Application image for the GitHub updater |
+| `spiffs.bin` | SPIFFS image containing HTML, CSS, JS and the installed Web UI version |
+| `version.txt` | ESP firmware version |
+| `webui-version.txt` | Web UI content hash used by the updater; the OTA tab displays the release number |
 
 The default update URLs point to the latest release assets:
 
 ```text
-https://github.com/Benni1123/VESCBLE-WiFiBridge/releases/latest/download/firmware.bin
+https://github.com/Benni1123/VESCBLE-WiFiBridge/releases/latest/download/firmware-slim.bin
 https://github.com/Benni1123/VESCBLE-WiFiBridge/releases/latest/download/version.txt
 ```
+
+A push to `main` builds and publishes the files above as a GitHub Release. Its tag and title come from `FIRMWARE_VERSION` in the pushed `src/version.h` (for example `1.5.3`). The release notes use the titles and descriptions of the commits included in that push. If the tag already exists, the workflow leaves it alone. For a new release, commit a new version number. GitHub Actions uses that number without incrementing it; a local build still advances the patch number in `src/version.h` after building.
+
+The GitHub updater compares both versions and fetches both images from the same release if either version differs. To build locally, use the PlatformIO **Build** button or run `pio run`. Custom firmware URLs continue to use firmware-only OTA.
 
 ---
 

@@ -12,9 +12,10 @@
 #include "webui.h"
 #include "logship.h"
 #include "backup.h"
-#if !defined(VESC_EMBED_WEB_ASSETS)
+#include "blackbox.h"
 #include <SPIFFS.h>
-#endif
+#include <esp_ota_ops.h>
+#include <memory>
 
 
 // ── Static assets (Font + CSS, ausgelagert fuer Mehrfachnutzung) ──────────────
@@ -227,6 +228,32 @@ static const size_t NDOT_FONT_WOFF2_LEN = 2848;
 
 static bool webAssetsFsMounted = false;
 static bool filesystemUpdateOk = false;
+static String checkedGithubRelease;
+
+static String filesystemWebVersion() {
+  File version = SPIFFS.open("/webui-version.txt", "r");
+  if (!version || version.size() != 16) return "";
+  return version.readString();
+}
+
+static String installedWebVersion() {
+#if defined(VESC_EMBED_WEB_ASSETS)
+  return WEBUI_VERSION;
+#else
+  return webAssetsFsMounted ? filesystemWebVersion() : String();
+#endif
+}
+
+static String installedWebRelease() {
+#if defined(VESC_EMBED_WEB_ASSETS)
+  return FIRMWARE_VERSION;
+#else
+  if (!webAssetsFsMounted) return "";
+  File release = SPIFFS.open("/webui-release.txt", "r");
+  if (!release || release.size() > 32) return "";
+  return release.readString();
+#endif
+}
 
 void sendWebAsset(WebServer *server, const char *path, const char *contentType,
                   const uint8_t *embedded, size_t embeddedLength) {
@@ -535,6 +562,10 @@ void handleApiConfigPost() {
   cfg_ap_pass     = extract("ap_pass");
   cfg_update_url  = extract("update_url");
   cfg_version_url = extract("version_url");
+  if (cfg_update_url != old_update_url || cfg_version_url != old_version_url) {
+    checkedGithubRelease = "";
+    updateState = {};
+  }
   cfg_port        = parseInt2("port", VESC_TCP_PORT); if (cfg_port<=0||cfg_port>65535) cfg_port=VESC_TCP_PORT;
   cfg_ap_timeout  = parseInt2("ap_timeout", 0);
   cfg_rx_pin      = parseInt2("rx_pin", VESC_RX_PIN); if (cfg_rx_pin<0||cfg_rx_pin>48) cfg_rx_pin=VESC_RX_PIN;
@@ -598,6 +629,7 @@ void handleApiConfigPost() {
   // Haken raus -> sofort stromlos. Erst beim naechsten Neustart aufzuhoeren
   // waere bei einer Heizung die falsche Reihenfolge.
   if (heatWasEnabled && !cfg_heat_enabled) heatOff();
+  heatApplyStepdown();
   if (cfg_autopoll_interval < 1)   cfg_autopoll_interval = 1;
   if (cfg_autopoll_interval > 60)  cfg_autopoll_interval = 60;
   if (cfg_ble_mode < 0 || cfg_ble_mode > 2) cfg_ble_mode = 1;
@@ -748,15 +780,133 @@ static void handleApiWifiScan() {
   otaServer.send(200, "application/json", j);
 }
 
-void handleApiUpdateCheck() {
-  if (WiFi.status()!=WL_CONNECTED){otaServer.send(400,"application/json","{\"error\":\"WiFi only\"}");return;}
-  if (cfg_version_url.isEmpty()){otaServer.send(400,"application/json","{\"error\":\"No URL\"}");return;}
+static bool usesGithubUpdate() {
+  return cfg_update_url == DEFAULT_UPDATE_URL ||
+         cfg_update_url == GITHUB_RELEASE_URL "/latest/download/firmware.bin";
+}
 
-  // Sicherheitshalber die URL saeubern: eine gueltige URL hat nie einen
-  // Backslash. So schlaegt der Check nicht mehr an einer \/ -verunstalteten
-  // URL fehl ("DNS Failed for \\"), egal wie sie in cfg_version_url kam.
-  cfg_version_url.replace("\\/", "/");
+static String resolveGithubRelease() {
+  WiFiClientSecure client;
+  client.setInsecure();
+  HTTPClient http;
+  http.setConnectTimeout(8000);
+  http.setTimeout(12000);
+  if (!http.begin(client, GITHUB_RELEASE_URL "/latest")) return "";
+  const char *headers[] = {"Location"};
+  http.collectHeaders(headers, 1);
+  int code = http.sendRequest("HEAD");
+  String location = http.header("Location");
+  http.end();
+  const char prefix[] = GITHUB_RELEASE_URL "/tag/";
+  if (code < 300 || code >= 400 || !location.startsWith(prefix)) return "";
+  String tag = location.substring(sizeof(prefix) - 1);
+  if (tag.isEmpty()) return "";
+  return GITHUB_RELEASE_URL "/download/" + tag + "/";
+}
 
+static bool downloadGithubAsset(const String &release, const char *name,
+                                uint8_t *filesystem, size_t capacity,
+                                const esp_partition_t *app, String &error) {
+  WiFiClientSecure client;
+  client.setInsecure();
+  HTTPClient http;
+  http.setConnectTimeout(8000);
+  http.setTimeout(12000);
+  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+
+  auto fail = [&](const String &reason) {
+    error = String(name) + ": " + reason;
+    return false;
+  };
+  if (!http.begin(client, release + name)) return fail("URL error");
+  int code = http.GET();
+  if (code != HTTP_CODE_OK) return fail("HTTP " + String(code));
+  int size = http.getSize();
+  if (size <= 0 || (size_t)size > capacity || (filesystem && (size_t)size != capacity))
+    return fail("invalid image size (" + String(size) + " bytes)");
+
+  esp_ota_handle_t firmware = 0;
+  if (app) {
+    esp_err_t result = esp_ota_begin(app, size, &firmware);
+    if (result != ESP_OK) return fail(esp_err_to_name(result));
+  }
+  NetworkClient *stream = http.getStreamPtr();
+  if (!stream) {
+    if (app) esp_ota_abort(firmware);
+    return fail("no response stream");
+  }
+  uint8_t buffer[1024];
+  for (int offset = 0; offset < size;) {
+    size_t count = min((int)sizeof(buffer), size - offset);
+    uint8_t *data = filesystem ? filesystem + offset : buffer;
+    if (stream->readBytes(data, count) != count) {
+      if (app) esp_ota_abort(firmware);
+      return fail("download interrupted");
+    }
+    if (app) {
+      esp_err_t result = esp_ota_write(firmware, data, count);
+      if (result != ESP_OK) {
+        esp_ota_abort(firmware);
+        return fail(esp_err_to_name(result));
+      }
+    }
+    offset += count;
+    blackboxHeartbeat = millis();
+  }
+  if (app) {
+    esp_err_t result = esp_ota_end(firmware);
+    if (result != ESP_OK) return fail(esp_err_to_name(result));
+  }
+  return true;
+}
+
+static String installGithubUpdate(const String &release, const String &expectedWebVersion) {
+  const esp_partition_t *fs = esp_partition_find_first(
+      ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "spiffs");
+  const esp_partition_t *app = esp_ota_get_next_update_partition(nullptr);
+  if (!fs || !app) return "OTA or SPIFFS partition missing";
+
+  // SPIFFS has no second slot. Download it completely and validate the new
+  // application in the inactive OTA slot before touching the live filesystem.
+  std::unique_ptr<uint8_t, decltype(&free)> image((uint8_t *)ps_malloc(fs->size), &free);
+  if (!image) return "Not enough PSRAM for spiffs.bin";
+  String error;
+  if (!downloadGithubAsset(release, "spiffs.bin", image.get(), fs->size, nullptr, error)) return error;
+  if (!downloadGithubAsset(release, "firmware-slim.bin", nullptr, app->size, app, error)) return error;
+
+#if !defined(VESC_EMBED_WEB_ASSETS)
+  if (webAssetsFsMounted) {
+    SPIFFS.end();
+    webAssetsFsMounted = false;
+  }
+#endif
+  if (!Update.begin(fs->size, U_SPIFFS) ||
+      Update.write(image.get(), fs->size) != fs->size || !Update.end()) {
+    error = "spiffs.bin: " + String(Update.errorString());
+    Update.abort();
+#if !defined(VESC_EMBED_WEB_ASSETS)
+    webAssetsFsMounted = SPIFFS.begin(false);
+#endif
+    return error;
+  }
+
+  webAssetsFsMounted = SPIFFS.begin(false);
+  bool versionMatches = webAssetsFsMounted && filesystemWebVersion() == expectedWebVersion;
+#if defined(VESC_EMBED_WEB_ASSETS)
+  if (webAssetsFsMounted) SPIFFS.end();
+  webAssetsFsMounted = false;
+#endif
+  if (!versionMatches) return "spiffs.bin: Web UI version mismatch";
+
+  esp_err_t result = esp_ota_set_boot_partition(app);
+  if (result != ESP_OK) {
+    return "Could not select new firmware: " + String(esp_err_to_name(result));
+  }
+  return "";
+}
+
+static String fetchUpdateVersion(String url, String &error) {
+  url.replace("\\/", "/");
   // Der Check scheitert sporadisch, weil die TLS-Verbindung zu GitHub (mehrstufige
   // Redirect-Kette, je eigener Handshake) auf dem ESP mal RAM-/Funk-bedingt nicht
   // durchkommt. Daher: bis zu 3 Versuche mit Pause dazwischen. Jeder Versuch baut
@@ -776,11 +926,11 @@ void handleApiUpdateCheck() {
       delay(400);
     }
 
-    HTTPClient http;
     WiFiClientSecure sc;
+    HTTPClient http;
     sc.setInsecure();
-    if (cfg_version_url.startsWith("https")) http.begin(sc, cfg_version_url);
-    else                                     http.begin(cfg_version_url);
+    if (url.startsWith("https")) http.begin(sc, url);
+    else                         http.begin(url);
     http.setTimeout(12000);   // grosszuegiger: drei Handshakes hintereinander
     http.setConnectTimeout(8000);
     http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
@@ -792,6 +942,7 @@ void handleApiUpdateCheck() {
       if (ver.length() > 0) ok = true;
     }
     http.end();   // TLS-Ressourcen sofort freigeben (wichtig gegen Fragmentierung)
+    blackboxHeartbeat = millis();
 
     if (!ok) {
       Serial.printf("UpdateCheck: attempt %d failed (HTTP %d)\n", attempt, code);
@@ -799,22 +950,92 @@ void handleApiUpdateCheck() {
     }
   }
 
-  if (ok) {
-    updateState.availableVersion = ver;
-    updateState.error = "";
-    otaServer.send(200, "application/json",
-      "{\"current\":\""+String(FIRMWARE_VERSION)+"\",\"available\":\""+ver+
-      "\",\"update_available\":"+(ver!=String(FIRMWARE_VERSION)?"true":"false")+"}");
-  } else {
-    updateState.error = "HTTP "+String(code);
-    otaServer.send(500, "application/json",
-      "{\"error\":\"HTTP "+String(code)+" (nach "+String(MAX_TRIES)+" Versuchen)\"}");
+  if (!ok) error = "HTTP " + String(code) + " after " + String(MAX_TRIES) + " attempts";
+  return ver;
+}
+
+static String fetchGithubWebVersion(const String &release, String &error) {
+  String version = fetchUpdateVersion(release + "webui-version.txt", error);
+  if (error.isEmpty()) {
+    if (version.length() != 16 || strspn(version.c_str(), "0123456789abcdef") != 16)
+      error = "Invalid Web UI version";
   }
+  if (error.length()) {
+    error = "webui-version.txt: " + error;
+    return "";
+  }
+  return version;
+}
+
+static String updateStatusJson() {
+  String webVersion = installedWebVersion();
+  bool fwChanged = updateState.availableVersion.length() && updateState.availableVersion != FIRMWARE_VERSION;
+  bool webChanged = updateState.availableWebVersion.length() && updateState.availableWebVersion != webVersion;
+  String json = "{\"current\":\"" + String(FIRMWARE_VERSION) + "\",\"available\":\"" +
+                jsonEscapeDebug(updateState.availableVersion) + "\",\"webui_current\":\"" +
+                jsonEscapeDebug(webVersion) + "\",\"webui_available\":\"" +
+                jsonEscapeDebug(updateState.availableWebVersion) + "\",\"update_url\":\"" +
+                jsonEscapeDebug(cfg_update_url) + "\",\"version_url\":\"" + jsonEscapeDebug(cfg_version_url) + "\"";
+  json += ",\"firmware_update_available\":" + String(fwChanged ? "true" : "false");
+  json += ",\"webui_update_available\":" + String(webChanged ? "true" : "false");
+  json += ",\"webui_release_current\":\"" + jsonEscapeDebug(installedWebRelease()) + "\"";
+  json += ",\"webui_release_available\":\"";
+  if (updateState.availableWebVersion.length()) json += jsonEscapeDebug(updateState.availableVersion);
+  json += "\"";
+  json += ",\"update_available\":" + String(fwChanged || webChanged ? "true" : "false");
+  json += ",\"error\":\"" + jsonEscapeDebug(updateState.error) + "\"}";
+  return json;
+}
+
+void handleApiUpdateCheck() {
+  if (WiFi.status()!=WL_CONNECTED){otaServer.send(400,"application/json","{\"error\":\"WiFi only\"}");return;}
+  checkedGithubRelease = "";
+  updateState = {};
+  const bool github = usesGithubUpdate();
+  const String release = github ? resolveGithubRelease() : String();
+  if (github && release.isEmpty()) {
+    updateState.error = "Could not resolve latest GitHub release";
+  } else {
+    const String versionUrl = github ? release + "version.txt" : cfg_version_url;
+    if (versionUrl.isEmpty()) updateState.error = "No version URL";
+    else updateState.availableVersion = fetchUpdateVersion(versionUrl, updateState.error);
+    if (github) {
+      String webError;
+      updateState.availableWebVersion = fetchGithubWebVersion(release, webError);
+      if (updateState.error.isEmpty()) updateState.error = webError;
+      if (updateState.error.isEmpty()) checkedGithubRelease = release;
+    }
+  }
+  otaServer.send(updateState.error.isEmpty() ? 200 : 502, "application/json", updateStatusJson());
 }
 
 void handleApiUpdateInstall() {
   if (WiFi.status()!=WL_CONNECTED){otaServer.send(400,"text/plain","WiFi only");return;}
   if (cfg_update_url.isEmpty()){otaServer.send(400,"text/plain","No URL");return;}
+  if (usesGithubUpdate()) {
+    String release = checkedGithubRelease;
+    String webVersion = updateState.availableWebVersion;
+    String error;
+    if (release.isEmpty()) {
+      release = resolveGithubRelease();
+      if (release.isEmpty()) error = "Could not resolve latest GitHub release";
+      else webVersion = fetchGithubWebVersion(release, error);
+    }
+    if (error.isEmpty()) {
+      ledsOff();
+      error = installGithubUpdate(release, webVersion);
+    }
+    updateState.error = error;
+    if (error.length()) {
+      otaServer.send(502, "text/plain", error);
+      return;
+    }
+    otaServer.send(200, "text/plain", "OK");
+    bootDiagMarkPlannedRestart("GitHub firmware + SPIFFS update");
+    delay(500);
+    ESP.restart();
+    return;
+  }
   otaServer.send(200,"text/plain","OK"); delay(500);
   ledsOff();   // LEDs aus vor dem Server-Flash (sonst frieren sie ein)
   bootDiagMarkPlannedRestart("Server OTA update");
@@ -1063,7 +1284,7 @@ void setupWebServer() {
   });
   otaServer.on("/api/wifi/scan",        HTTP_GET,  handleApiWifiScan);   // kanalweise, AP-schonend
   otaServer.on("/api/wifi/disconnect-reasons", HTTP_GET, [](){ otaServer.send(200,"application/json",wifiDisconnectReasonsJson()); });
-  otaServer.on("/api/update/status",    HTTP_GET,  [](){ otaServer.send(200,"application/json","{\"current\":\""+String(FIRMWARE_VERSION)+"\",\"available\":\""+updateState.availableVersion+"\",\"update_url\":\""+cfg_update_url+"\",\"version_url\":\""+cfg_version_url+"\",\"error\":\""+updateState.error+"\"}"); });
+  otaServer.on("/api/update/status",    HTTP_GET,  [](){ otaServer.send(200, "application/json", updateStatusJson()); });
   otaServer.on("/api/update/check",     HTTP_GET,  handleApiUpdateCheck);
   otaServer.on("/api/update/install",   HTTP_POST, handleApiUpdateInstall);
   otaServer.on("/api/ping",             HTTP_GET,  [](){ lastBrowserPing=millis(); otaServer.send(200,"text/plain","ok"); });

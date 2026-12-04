@@ -12,6 +12,7 @@
 
 #include <Preferences.h>
 #include <OneWire.h>
+#include <driver/gpio.h>
 
 // ── Grenzen ──────────────────────────────────────────────────────────────────
 //
@@ -83,6 +84,7 @@ static const char HEAT_NS[] = "heat";
 // bei jedem Zug absurd — hier greift alles sofort.
 static int   hMode    = 0;      // 0=Aus, 1=An (immer), 2=Auto (nur beim Fahren)
 static int   hPin     = -1;     // -1 = kein GPIO gewaehlt
+static int   hStepdownPin = -1;
 static int   hLevel   = 60;     // Leistung beim Fahren, 0..100 %
 // Leistung waehrend des Nachlaufs — also an der Ampel. Danach geht die
 // Heizung ganz aus.
@@ -149,6 +151,9 @@ static uint32_t hTestUntil  = 0;       // 0 = kein Test aktiv
 static int      hTestPct    = 0;
 static String   hReason     = "off";   // warum die aktuelle Leistung anliegt
 static String   hPinError;             // leer = GPIO in Ordnung
+static int      hStepdownOutput = -1;  // GPIO, der aktuell als Ausgang eingerichtet ist
+static bool     hStepdownOn = false;  // manueller Zustand, absichtlich nicht gespeichert
+static String   hStepdownError;
 
 // ── Fuer das Protokoll ──────────────────────────────────────────────────────
 // Geschrieben wird nur bei einem WECHSEL — Leistung oder Grund. Eine Zeile pro
@@ -189,6 +194,39 @@ static String heatPinProblem(int pin) {
   return "";
 }
 
+bool heatStepdownUsesPin(int pin) {
+  return pin >= 0 && pin == hStepdownPin;
+}
+
+static String heatStepdownPinProblem(int pin, int pwmPin, int sensorPin) {
+  if (pin == -1) return "";
+  if (pin < -1) return "GPIO muss -1 oder 0 bis 48 sein";
+  String error = heatPinProblem(pin);
+  if (error.length()) return error;
+  if (pin == pwmPin) return "GPIO durch Heizungs-PWM belegt";
+  if (pin == sensorPin) return "GPIO durch DS18B20 belegt";
+  if (ledsUsesPin(pin)) return "GPIO durch LED belegt";
+  return "";
+}
+
+static void heatApplyStepdown() {
+  hStepdownError = heatStepdownPinProblem(hStepdownPin, hPin, hSensorPin);
+  int pin = hStepdownError.length() ? -1 : hStepdownPin;
+  if (pin == hStepdownOutput) return;
+
+  if (hStepdownOutput >= 0) {
+    digitalWrite(hStepdownOutput, LOW);
+    pinMode(hStepdownOutput, INPUT);
+  }
+  hStepdownOn = false;
+  hStepdownOutput = pin;
+  if (pin >= 0) {
+    // Ausgangslatch schon vor dem Umschalten auf OUTPUT auf LOW setzen.
+    gpio_set_level((gpio_num_t)pin, 0);
+    pinMode(pin, OUTPUT);
+  }
+}
+
 // ── NVS ──────────────────────────────────────────────────────────────────────
 static void heatClamp() {
   if (hMode  < 0 || hMode  > 2)   hMode  = 0;
@@ -221,6 +259,7 @@ static void heatLoadNvs() {
   p.begin(HEAT_NS, true);            // nur lesen
   hMode    = p.getInt  ("mode",    0);
   hPin     = p.getInt  ("pin",     -1);
+  hStepdownPin = p.getInt("stepdownpin", -1);
   hLevel   = p.getInt  ("level",   60);
   // Eigene Schluessel. Vorgaenger waren "idle" (Dauerleistung im Stand) und
   // "hold" (fester Wert an der Ampel) — beide mit anderer Bedeutung, deshalb
@@ -688,6 +727,10 @@ String heatStatusJson() {
   String j = "{";
   j += "\"mode\":"      + String(hMode);
   j += ",\"pin\":"      + String(hPin);
+  j += ",\"stepdown_pin\":" + String(hStepdownPin);
+  j += ",\"stepdown_ready\":" + String(hStepdownOutput >= 0 ? "true" : "false");
+  j += ",\"stepdown_on\":" + String(hStepdownOn ? "true" : "false");
+  j += ",\"stepdown_error\":\"" + hStepdownError + "\"";
   j += ",\"sensor_pin\":" + String(hSensorPin);
   j += ",\"sensor_temp\":" + (hSensorValid ? String(hSensorTemp, 2) : String("null"));
   j += ",\"sensor_error\":\"" + hSensorError + "\"";
@@ -815,6 +858,7 @@ static void heatRecalcNow() {
 void heatSetup(WebServer *server) {
   heatLoadNvs();
   hPinError = heatPinProblem(hPin);
+  heatApplyStepdown();
 
   // Beim Start NICHT heizen, egal was gespeichert ist. Die PWM wird erst im
   // ersten Tick eingerichtet, und der entscheidet nach den aktuellen
@@ -861,9 +905,33 @@ void heatSetup(WebServer *server) {
     int    oldPin = hPin, oldFreq = hFreq, oldMode = hMode, oldSensorPin = hSensorPin;
     bool   oldInv = hInvert;
 
+    int stepdownPin = hStepdownPin, pwmPin = hPin, sensorPin = hSensorPin;
+    if (heatJsonInt(b, "stepdown_pin", v)) stepdownPin = (int)v;
+    if (heatJsonInt(b, "pin", v)) pwmPin = (v < -1 || v > 48) ? -1 : (int)v;
+    if (heatJsonInt(b, "sensor_pin", v)) sensorPin = (v < -1 || v > 48) ? -1 : (int)v;
+    if (stepdownPin != hStepdownPin ||
+        (pwmPin != hPin && pwmPin == stepdownPin && stepdownPin >= 0) ||
+        (sensorPin != hSensorPin && sensorPin == stepdownPin && stepdownPin >= 0)) {
+      String error = heatStepdownPinProblem(stepdownPin, pwmPin, sensorPin);
+      if (error.length()) {
+        server->send(400, "application/json",
+                     "{\"ok\":false,\"err\":\"Stepdown GPIO " + String(stepdownPin) + ": " + error + "\"}");
+        return;
+      }
+    }
+    if (stepdownPin != hStepdownPin) {
+      Preferences p;
+      if (!p.begin(HEAT_NS, false) || !p.putInt("stepdownpin", stepdownPin)) {
+        server->send(500, "application/json", "{\"ok\":false,\"err\":\"Stepdown GPIO konnte nicht gespeichert werden\"}");
+        return;
+      }
+      p.end();
+      hStepdownPin = stepdownPin;
+    }
+
     if (heatJsonInt  (b, "mode",     v))  hMode    = (int)v;
-    if (heatJsonInt  (b, "pin",      v))  hPin     = (int)v;
-    if (heatJsonInt  (b, "sensor_pin", v)) hSensorPin = (int)v;
+    hPin = pwmPin;
+    hSensorPin = sensorPin;
     if (heatJsonInt  (b, "level",    v))  hLevel   = (int)v;
     if (heatJsonInt  (b, "reduce",   v))  hReduce  = (int)v;
     if (heatJsonInt  (b, "stop_dly", v))  hStopDly = (int)v;
@@ -889,6 +957,7 @@ void heatSetup(WebServer *server) {
     if (hPin != oldPin || hFreq != oldFreq || hInvert != oldInv || hMode != oldMode) {
       heatDetach();
     }
+    heatApplyStepdown();
     hPinError = heatPinProblem(hPin);
     hTestUntil  = 0;             // Einstellungen aendern beendet den Testlauf
     hBoostUntil = 0;             // und einen laufenden Boost
@@ -901,6 +970,23 @@ void heatSetup(WebServer *server) {
     if (!ok) j += ",\"err\":\"GPIO " + String(hPin) + ": " + hPinError + "\"";
     j += ",\"heat\":" + heatStatusJson() + "}";
     server->send(200, "application/json", j);
+  });
+
+  server->on("/api/heat/stepdown", HTTP_POST, [server]() {
+    bool on;
+    if (!heatJsonBool(server->arg("plain"), "on", on)) {
+      server->send(400, "application/json", "{\"ok\":false}");
+      return;
+    }
+    heatApplyStepdown();
+    if (hStepdownOutput < 0) {
+      server->send(409, "application/json", "{\"ok\":false}");
+      return;
+    }
+    digitalWrite(hStepdownOutput, on ? HIGH : LOW);
+    hStepdownOn = on;
+    server->send(200, "application/json",
+                 String("{\"ok\":true,\"heat\":") + heatStatusJson() + "}");
   });
 
   server->on("/api/heat/test", HTTP_POST, [server]() {

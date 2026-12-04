@@ -28,6 +28,10 @@ def after_build(source, target, env):
     with open(version_file, "w") as f:
         f.write(version)
 
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        print(f"\n>>> Build Version:   {version}")
+        return
+
     # Patch-Version in version.h automatisch erhöhen
     new_patch = patch + 1
     new_version = f"{major}.{minor}.{new_patch}"

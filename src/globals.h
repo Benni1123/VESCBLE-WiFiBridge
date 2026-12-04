@@ -35,7 +35,8 @@
 #define DEFAULT_AP_SSID   "VESC-BLE-WiFi"
 #define DEFAULT_AP_PASS   ""
 #define DEFAULT_HOSTNAME  "vesc-ble-wifi"
-#define DEFAULT_UPDATE_URL  "https://github.com/Benni1123/VESCBLE-WiFiBridge/releases/latest/download/firmware.bin"
+#define GITHUB_RELEASE_URL  "https://github.com/Benni1123/VESCBLE-WiFiBridge/releases"
+#define DEFAULT_UPDATE_URL  GITHUB_RELEASE_URL "/latest/download/firmware-slim.bin"
 #define DEFAULT_VERSION_URL "https://github.com/Benni1123/VESCBLE-WiFiBridge/releases/latest/download/version.txt"
 
 // Feste, bewaehrte oeffentliche DNS-Server als Fallback. Werden als sekundaerer
@@ -190,6 +191,7 @@ static unsigned long lastBrowserPing = 0;
 
 struct UpdateState {
   String availableVersion;
+  String availableWebVersion;
   String error;
 } updateState;
 

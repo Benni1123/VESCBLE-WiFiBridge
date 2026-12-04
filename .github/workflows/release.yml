@@ -12,6 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Read release version
         id: version
@@ -59,6 +61,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ steps.version.outputs.number }}
+          PUSH_BEFORE: ${{ github.event.before }}
         shell: bash
         run: |
           build=.pio/build/esp32-s3
@@ -74,6 +77,19 @@ jobs:
             echo "::error::Firmware and Web UI release numbers must match $RELEASE_VERSION"
             exit 1
           fi
+
+          notes="$RUNNER_TEMP/release-notes.md"
+          format='### %s (%h)%n%n%b'
+          {
+            echo '## Änderungen'
+            echo
+            if git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+              git log --reverse --format="$format" "$PUSH_BEFORE..$GITHUB_SHA"
+            else
+              git log -1 --format="$format" "$GITHUB_SHA"
+            fi
+          } > "$notes"
+
           gh release create "$RELEASE_VERSION" "${assets[@]/#/$build/}" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "$RELEASE_VERSION" --generate-notes
+            --title "$RELEASE_VERSION" --notes-file "$notes"

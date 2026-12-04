@@ -59,6 +59,9 @@ bool heatInjectWanted();
 // Aufrufer, die etwas aufschieben wollen, solange geheizt wird.
 bool heatIsOn();
 
+// Reservierter GPIO fuer den separat geschalteten Stepdown (-1 = keiner).
+bool heatStepdownUsesPin(int pin);
+
 // Setzt die Ausgangsleistung sofort auf 0. Der Zustand (Modus, Leistung)
 // bleibt erhalten — beim naechsten heatUpdateState() geht es normal weiter.
 void heatOff();
