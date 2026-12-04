@@ -630,6 +630,7 @@ A release normally contains:
 |---|---|
 | `firmware_full.bin` | First installation or complete recovery using USB/Web Serial |
 | `firmware-slim.bin` | Application image for the GitHub updater |
+| `firmware-<version>.elf` | Debug symbols from the exact release build, for decoding core dumps |
 | `spiffs.bin` | SPIFFS image containing HTML, CSS, JS and the installed Web UI version |
 | `version.txt` | ESP firmware version |
 | `webui-version.txt` | Web UI content hash used by the updater; the OTA tab displays the release number |
@@ -642,6 +643,8 @@ https://github.com/Benni1123/VESCBLE-WiFiBridge/releases/latest/download/version
 ```
 
 A push to `main` builds and publishes the files above as a GitHub Release. Its tag and title come from `FIRMWARE_VERSION` in the pushed `src/version.h` (for example `1.5.3`). The release notes use the titles and descriptions of the commits included in that push. If the tag already exists, the workflow leaves it alone. For a new release, commit a new version number. GitHub Actions uses that number without incrementing it; a local build still advances the patch number in `src/version.h` after building.
+
+Local ELF backups and their index stay in `releases/` and are ignored by Git.
 
 The GitHub updater compares both versions and fetches both images from the same release if either version differs. To build locally, use the PlatformIO **Build** button or run `pio run`. Custom firmware URLs continue to use firmware-only OTA.
 

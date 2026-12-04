@@ -65,8 +65,9 @@ jobs:
         shell: bash
         run: |
           build=.pio/build/esp32-s3
+          elf_asset="firmware-${RELEASE_VERSION}.elf"
           assets=(firmware-slim.bin spiffs.bin version.txt webui-version.txt firmware_full.bin)
-          for asset in "${assets[@]}"; do
+          for asset in "${assets[@]}" firmware.elf; do
             if [[ ! -s "$build/$asset" ]]; then
               echo "::error::Missing build output: $build/$asset"
               exit 1
@@ -77,6 +78,22 @@ jobs:
             echo "::error::Firmware and Web UI release numbers must match $RELEASE_VERSION"
             exit 1
           fi
+
+          python - "$build" <<'PY'
+          import hashlib
+          from pathlib import Path
+          import sys
+
+          build = Path(sys.argv[1])
+          elf_sha = hashlib.sha256((build / "firmware.elf").read_bytes()).digest()
+          with (build / "firmware-slim.bin").open("rb") as firmware:
+              # ESP32-S3: 24-byte image header + 8-byte segment header + app descriptor.
+              firmware.seek(0xB0)  # app_elf_sha256 in the app descriptor
+              if firmware.read(32) != elf_sha:
+                  sys.exit("firmware.elf does not match firmware-slim.bin")
+          PY
+          cp "$build/firmware.elf" "$build/$elf_asset"
+          assets+=("$elf_asset")
 
           notes="$RUNNER_TEMP/release-notes.md"
           format='### %s (%h)%n%n%b'

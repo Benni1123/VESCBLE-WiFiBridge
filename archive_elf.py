@@ -244,4 +244,6 @@ def after_build(source, target, env):
     prune(out_dir, MAX_KEEP)
 
 
-env.AddPostAction("$BUILD_DIR/${PROGNAME}.bin", after_build)  # noqa: F821
+# GitHub Releases publish the ELF straight from the release build.
+if os.environ.get("GITHUB_ACTIONS") != "true":
+    env.AddPostAction("$BUILD_DIR/${PROGNAME}.bin", after_build)  # noqa: F821
