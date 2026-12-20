@@ -557,6 +557,16 @@ void handleApiConfigPost() {
     int v = body.substring(st, en).toInt(); return v;
   };
 
+  int rxPin = parseInt2("rx_pin", VESC_RX_PIN);
+  int txPin = parseInt2("tx_pin", VESC_TX_PIN);
+  if (rxPin < 0 || rxPin > 48) rxPin = VESC_RX_PIN;
+  if (txPin < 0 || txPin > 48) txPin = VESC_TX_PIN;
+  if ((rxPin != old_rx_pin && heatSensorUsesPin(rxPin)) ||
+      (txPin != old_tx_pin && heatSensorUsesPin(txPin))) {
+    otaServer.send(400, "application/json", "{\"ok\":false,\"err\":\"GPIO durch DS18B20 belegt\"}");
+    return;
+  }
+
   cfg_ble_name    = extract("ble_name");
   cfg_ap_ssid     = extract("ap_ssid");
   cfg_ap_pass     = extract("ap_pass");
@@ -568,8 +578,8 @@ void handleApiConfigPost() {
   }
   cfg_port        = parseInt2("port", VESC_TCP_PORT); if (cfg_port<=0||cfg_port>65535) cfg_port=VESC_TCP_PORT;
   cfg_ap_timeout  = parseInt2("ap_timeout", 0);
-  cfg_rx_pin      = parseInt2("rx_pin", VESC_RX_PIN); if (cfg_rx_pin<0||cfg_rx_pin>48) cfg_rx_pin=VESC_RX_PIN;
-  cfg_tx_pin      = parseInt2("tx_pin", VESC_TX_PIN); if (cfg_tx_pin<0||cfg_tx_pin>48) cfg_tx_pin=VESC_TX_PIN;
+  cfg_rx_pin      = rxPin;
+  cfg_tx_pin      = txPin;
   cfg_vesc_poll          = (body.indexOf("\"vesc_poll\":true") >= 0);
   cfg_autoreboot         = (body.indexOf("\"autoreboot\":true") >= 0);
   cfg_autoreboot_no_wifi = (body.indexOf("\"autoreboot_no_wifi\":true") >= 0);

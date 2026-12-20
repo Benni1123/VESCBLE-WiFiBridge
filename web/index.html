@@ -230,6 +230,10 @@
       </div>
     </div>
     <div class="section">
+      <h3 id="lbl-temp-title">Temperature sensor</h3>
+      <button type="button" class="btn sm" onclick="location.href='/heat#temperature'" id="lbl-temp-config">Configure DS18B20</button>
+    </div>
+    <div class="section">
       <h3 id="lbl-bk-title">Backup</h3>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
         <button type="button" class="btn sm" id="lbl-bk-save" onclick="downloadBackup()">&#x2193; Download backup</button>
@@ -444,6 +448,8 @@ function applyTranslations(){
   s('lbl-heat-enabled',     'Enable grip heater',                           'Griffheizung aktivieren');
   s('lbl-heat-stepdown-pin','Stepdown GPIO (-1 = unused)',                  'Stepdown-GPIO (-1 = nicht belegt)');
   s('lbl-stepdown-test',    'Test stepdown',                                'Stepdown testen');
+  s('lbl-temp-title',       'Temperature sensor',                          'Temperatursensor');
+  s('lbl-temp-config',      'Configure DS18B20',                           'DS18B20 einstellen');
   s('lbl-lship-slots',      'Buffer size (takes effect after restart)',      'Puffergroesse (greift nach Neustart)');
   s('opt-ls-auto',          'Automatic',                                    'Automatisch');
   s('opt-ls-off',           'Off (no buffer)',                              'Aus (kein Puffer)');
@@ -667,6 +673,8 @@ function heatWhy(r){
          idle:de()?'steht \u2014 aus':'standing \u2014 off',
          nodata:de()?'keine frischen VESC-Daten':'no fresh VESC data',
          undervolt:de()?'Unterspannung':'low voltage',
+         temp_missing:de()?'Kein gültiger Außenmesswert':'No valid outdoor reading',
+         temp_off:de()?'Außenprofil: Heizung aus':'Outdoor profile: heater off',
          test:de()?'Testlauf':'test run',
          nopin:de()?'kein g\u00fcltiger GPIO':'no valid GPIO',
          disabled:de()?'in der Konfiguration abgeschaltet':'disabled in configuration'};
@@ -744,6 +752,10 @@ function loadInfo(){
       '<div class="info-row" style="'+(d.vesc_connected?'':'opacity:0.4')+'"><span>Temp Motor</span><span class="info-val">'+d.vesc_temp_motor+' °C</span></div>'+
       '<div class="info-row" style="'+(d.vesc_connected?'':'opacity:0.4')+'"><span>'+(de()?'Fehlercode':'Fault')+'</span><span class="info-val" style="color:'+(d.vesc_fault===0?'#81c784':'#e57373')+'">'+(d.vesc_fault_str||'OK')+'</span></div>'+
       '<div class="info-row" style="'+(d.vesc_connected?'':'opacity:0.4')+'"><span>ERPM</span><span class="info-val">'+d.vesc_erpm+'</span></div>'+
+      (d.heat&&d.heat.sensor_pin>=0?
+        '<div style="margin:10px 0 6px;font-size:11px;color:#666;text-transform:uppercase;letter-spacing:1px">'+(de()?'Temperatursensor':'Temperature sensor')+'</div>'+
+        '<div class="info-row"><span>'+esc(d.heat.sensor_name||'DS18B20')+'</span><span class="info-val">'+
+        esc(d.heat.sensor_error || (typeof d.heat.sensor_temp==='number'?d.heat.sensor_temp.toFixed(2)+' °C':(de()?'Kein Messwert':'No reading')))+'</span></div>':'')+
       // ── Griffheizung ──
       // Nur anzeigen, wenn sie ueberhaupt eingerichtet ist (Modus nicht Aus
       // oder ein GPIO gesetzt). Eine Zeile "Heizung: aus", die bei niemandem
@@ -1290,7 +1302,11 @@ function saveConfig(){
   saveModHw().then(function(){
   fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(bodyObj)})
     .then(function(r){
-      if(!r.ok){ showToast(de()?'Fehler beim Speichern':'Error saving',false,4000); return; }
+      if(!r.ok){
+        return r.json().catch(function(){return {};}).then(function(d){
+          showToast(d.err || (de()?'Fehler beim Speichern':'Error saving'),false,4000);
+        });
+      }
       return r.text().then(function(t){
         if(t.indexOf('"reboot":false')>=0){
           // Es hat sich (ausser evtl. der WS28XX-Steuerung) nichts geaendert, das

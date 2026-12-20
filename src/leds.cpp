@@ -1665,6 +1665,10 @@ void ledsSetup(WebServer *server) {
         ledServer->send(400, "text/plain", "GPIO durch Stepdown belegt");
         return;
       }
+      if (heatSensorUsesPin(pin)) {
+        ledServer->send(400, "text/plain", "GPIO durch DS18B20 belegt");
+        return;
+      }
     }
     for (int i = 0; i < channelCount; i++) {
       String pk = "p" + String(i), nk = "n" + String(i), ok = "o" + String(i);

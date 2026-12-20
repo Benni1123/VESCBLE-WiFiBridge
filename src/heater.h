@@ -61,6 +61,7 @@ bool heatIsOn();
 
 // Reservierter GPIO fuer den separat geschalteten Stepdown (-1 = keiner).
 bool heatStepdownUsesPin(int pin);
+bool heatSensorUsesPin(int pin);
 
 // Setzt die Ausgangsleistung sofort auf 0. Der Zustand (Modus, Leistung)
 // bleibt erhalten — beim naechsten heatUpdateState() geht es normal weiter.

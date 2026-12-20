@@ -15,7 +15,8 @@
     input[type=range]{width:100%;accent-color:var(--accent);margin-top:6px}
     .rng-row{display:grid;grid-template-columns:1fr 54px;gap:10px;align-items:center;margin-top:6px}
     .rng-val{font-size:13px;color:var(--accent);text-align:right}
-    select{width:100%;padding:8px 10px;background:var(--bg3);border:1px solid var(--border);border-radius:4px;color:var(--text);font-family:inherit;font-size:13px}
+    select,#profileFields input[type=number]{width:100%;padding:8px 10px;background:var(--bg3);border:1px solid var(--border);border-radius:4px;color:var(--text);font-family:inherit;font-size:13px}
+    #profileFields{min-width:0}
     .grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
     .big{font-size:30px;font-weight:700;line-height:1.1}
     .state{padding:12px;border-radius:8px;background:var(--bg3);border:1px solid var(--border2);display:flex;justify-content:space-between;align-items:center;gap:12px}
@@ -56,6 +57,26 @@
     <div class="err" id="stepdownError" style="display:none" role="alert"></div>
   </div>
 
+  <div class="section" id="temperature">
+    <h3 id="lbl-sensor-title">Temperatursensor</h3>
+    <div id="sensorStatus" style="font-size:12px;color:var(--text2)" aria-live="polite">DS18B20: --</div>
+    <form onsubmit="saveSensor(event)">
+      <fieldset id="sensorFields" disabled style="border:0;padding:0;margin:0">
+        <label for="sensor_pin" style="margin-top:12px" id="lbl-sensor">DS18B20 GPIO (-1 = aus)</label>
+        <input type="text" inputmode="numeric" id="sensor_pin" maxlength="3" placeholder="-1" required pattern="-1|[0-9]{1,2}">
+        <label for="sensor_name" style="margin-top:12px" id="lbl-sensor-name">Sensorname</label>
+        <input type="text" id="sensor_name" maxlength="32" placeholder="DS18B20">
+        <label class="checkbox-row" style="margin-top:12px">
+          <input type="checkbox" id="sensor_for_heat">
+          <span id="lbl-sensor-grip">Der Griffheizung zuordnen</span>
+        </label>
+        <div class="info-note" id="lbl-sensor-hint"></div>
+        <div class="btnrow"><button type="submit" class="btn" id="btn-sensor-save">Speichern</button></div>
+      </fieldset>
+    </form>
+    <div class="msg" id="sensorMsg" style="min-height:16px;margin-top:8px;font-size:12px;color:var(--accent)" role="status"></div>
+  </div>
+
   <div id="heaterControls" hidden>
   <div class="section">
     <h3 id="lbl-state">Status</h3>
@@ -67,7 +88,7 @@
       <div style="text-align:right;font-size:12px;color:var(--text2)">
         <div id="stErpm">ERPM --</div>
         <div id="stVolt">-- V</div>
-        <div id="stTemp">DS18B20: --</div>
+        <div id="stTemp" hidden></div>
       </div>
     </div>
     <div class="err" id="pinErr" style="display:none"></div>
@@ -83,10 +104,12 @@
     </select>
     <div class="info-note" id="lbl-mode-hint"></div>
 
-    <label style="margin-top:12px" id="lbl-level">Leistung beim Fahren</label>
-    <div class="rng-row">
-      <input type="range" id="level" min="0" max="100" step="1" oninput="lv('level')" onchange="save(0)">
-      <span class="rng-val" id="level_v">0%</span>
+    <div id="manualLevel">
+      <label style="margin-top:12px" id="lbl-level">Leistung beim Fahren</label>
+      <div class="rng-row">
+        <input type="range" id="level" min="0" max="100" step="1" oninput="lv('level')" onchange="save(0)">
+        <span class="rng-val" id="level_v">0%</span>
+      </div>
     </div>
 
     <div id="autoBox">
@@ -107,7 +130,26 @@
     </div>
   </div>
 
-  <div class="section">
+  <div class="section" id="outdoor-profile">
+    <h3 id="lbl-profile-title">Außentemperatur-Profil</h3>
+    <div id="profileState" style="font-size:12px;color:var(--text2)"></div>
+    <form onsubmit="saveProfile(event)">
+      <fieldset id="profileFields" disabled style="border:0;padding:0;margin:0">
+        <label class="checkbox-row" style="margin-top:12px">
+          <input type="checkbox" id="profile_enabled">
+          <span id="lbl-profile-enabled">Heizleistung nach Außentemperatur</span>
+        </label>
+        <div class="info-note" id="lbl-profile-hint"></div>
+        <label for="profile_cutoff" style="margin-top:12px" id="lbl-profile-cutoff">Ab dieser Außentemperatur aus (°C)</label>
+        <input type="number" id="profile_cutoff" min="-55" max="125" step="1" required>
+        <div id="profileStages"></div>
+        <div class="btnrow"><button type="submit" class="btn" id="btn-profile-save">Profil speichern</button></div>
+      </fieldset>
+    </form>
+    <div id="profileMsg" style="min-height:16px;margin-top:8px;font-size:12px;color:var(--accent)" role="status"></div>
+  </div>
+
+  <div class="section" id="boostSection">
     <h3 id="lbl-boost-t">Boost nach langer Pause</h3>
     <label id="lbl-boost-pct">Boost-Leistung (0 = aus)</label>
     <div class="rng-row">
@@ -131,9 +173,6 @@
     </label>
     <label style="margin-top:12px" id="lbl-minv">Unterspannungsabschaltung (V, 0 = aus)</label>
     <input type="text" id="min_volt" maxlength="6" placeholder="0">
-    <label style="margin-top:12px" id="lbl-sensor">DS18B20 GPIO (-1 = aus)</label>
-    <input type="text" id="sensor_pin" maxlength="3" placeholder="-1">
-    <div class="warn" id="sensorHint"></div>
     <div class="info-note" id="lbl-minv-hint"></div>
     <div class="info-note warn" id="lbl-gate"></div>
     <div class="btnrow">
@@ -197,8 +236,19 @@ function tr(){
   s('lbl-invert','Ausgang invertiert (Treiber schaltet bei LOW ein)','Output inverted (driver switches on at LOW)');
   s('lbl-minv','Unterspannungsabschaltung (V, 0 = aus)','Low-voltage cutoff (V, 0 = off)');
   s('lbl-sensor','DS18B20 GPIO (-1 = aus)','DS18B20 GPIO (-1 = off)');
-  s('sensorHint','Test: nur Anzeige, keine Heizungsregelung oder Uebertemperaturabschaltung. Ein Sensor, 3,3 V und 4,7 kΩ Pull-up an Datenleitung; keine parasitaere Versorgung.',
-                 'Test: display only, no heater control or overtemperature cutoff. One sensor, 3.3 V and 4.7 kΩ data pull-up; no parasitic power.');
+  s('lbl-sensor-title','Temperatursensor','Temperature sensor');
+  s('lbl-sensor-name','Sensorname','Sensor name');
+  s('lbl-sensor-grip','Der Griffheizung zuordnen','Assign to grip heater');
+  s('btn-sensor-save','Speichern','Save');
+  s('lbl-sensor-hint','Beim Außenfühler den Haken weglassen. Ein DS18B20 mit 3,3 V und 4,7 kΩ Pull-up an der Datenleitung; keine parasitäre Versorgung.',
+                     'Leave the checkbox clear for an outdoor sensor. Use one DS18B20 with 3.3 V power and a 4.7 kΩ data pull-up; no parasitic power.');
+  s('lbl-profile-title','Außentemperatur-Profil','Outdoor temperature profile');
+  s('lbl-profile-enabled','Heizleistung nach Außentemperatur','Set heat output by outdoor temperature');
+  s('lbl-profile-cutoff','Ab dieser Außentemperatur aus (°C)','Turn off at or above (°C)');
+  s('btn-profile-save','Profil speichern','Save profile');
+  s('lbl-profile-hint',
+    'Fünf Temperaturen von warm nach kalt. Dazwischen wird die Leistung gleichmäßig angepasst; außerhalb gilt der nächste Punkt bis zur Abschalttemperatur. Ohne gültigen Außenmesswert bleibt die Heizung aus. Das Profil ersetzt die feste Leistung und den Boost.',
+    'Set five temperatures from warm to cold. Power changes gradually between points and holds the nearest point outside the range until the cutoff. The heater stays off without a valid outdoor reading. The profile replaces fixed power and boost.');
   s('lbl-minv-hint','Unter dieser Akkuspannung wird nicht geheizt. Greift nur bei frischen VESC-Daten.',
                     'Below this pack voltage the heater stays off. Only applies with fresh VESC data.');
   s('btn-save','Speichern','Save');
@@ -227,6 +277,8 @@ function why(r){
     idle:L('steht \u2014 aus','standing \u2014 off'),
     nodata:L('keine frischen VESC-Daten','no fresh VESC data'),
     undervolt:L('Unterspannung — Akku schonen','low voltage — protecting the pack'),
+    temp_missing:L('Kein gültiger Außenmesswert','No valid outdoor reading'),
+    temp_off:L('Außenprofil: Heizung aus','Outdoor profile: heater off'),
     test:L('Testlauf','test run'),
     nopin:L('kein gueltiger GPIO','no valid GPIO'),
     disabled:L('in der Konfiguration abgeschaltet','disabled in configuration')
@@ -283,6 +335,113 @@ function setStepdown(){
     });
 }
 
+var sensorLoaded=false;
+function fillSensorFields(d){
+  gid('sensor_pin').value=d.sensor_pin;
+  gid('sensor_name').value=d.sensor_name||'';
+  gid('sensor_for_heat').checked=d.sensor_for_heat===true;
+  gid('sensorFields').disabled=false;
+  sensorLoaded=true;
+}
+
+function fillSensor(d){
+  if(!sensorLoaded) fillSensorFields(d);
+  var temp=d.sensor_pin<0 ? L('Aus','Off') :
+    d.sensor_error || (typeof d.sensor_temp==='number' ? d.sensor_temp.toFixed(2)+' °C' : L('Kein Messwert','No reading'));
+  var reading=(d.sensor_name||'DS18B20')+': '+temp;
+  if(gid('sensorStatus').textContent!==reading) gid('sensorStatus').textContent=reading;
+  gid('stTemp').hidden=d.sensor_pin<0 || (!d.sensor_for_heat && !d.temp_profile.enabled);
+  gid('stTemp').textContent=reading;
+}
+
+function saveSensor(event){
+  event.preventDefault();
+  var fields=gid('sensorFields');
+  if(fields.disabled) return;
+  var msg=gid('sensorMsg');
+  var data=new URLSearchParams({
+    sensor_pin:gid('sensor_pin').value,
+    sensor_name:gid('sensor_name').value,
+    sensor_for_heat:gid('sensor_for_heat').checked?'1':'0'
+  });
+  msg.textContent='';
+  fields.disabled=true;
+  fetch('/api/heat/sensor',{method:'POST',body:data})
+    .then(function(r){return r.json();}).then(function(d){
+      if(d.ok){
+        fillSensorFields(d.heat);
+        fill(d.heat);
+      }
+      msg.textContent=d.ok?L('Gespeichert','Saved'):(d.err||L('Fehler','Error'));
+    }).catch(function(){
+      msg.textContent=L('Keine Verbindung','No connection');
+    }).finally(function(){fields.disabled=false;});
+}
+
+var profileLoaded=false;
+function fillProfileFields(profile){
+  gid('profile_enabled').checked=profile.enabled;
+  gid('profile_cutoff').value=profile.cutoff;
+  profile.stages.forEach(function(stage,i){
+    gid('profile_temp'+i).value=stage.temp;
+    gid('profile_pct'+i).value=stage.pct;
+  });
+  gid('profileFields').disabled=false;
+  profileLoaded=true;
+}
+
+for(var i=0;i<5;i++){
+  gid('profileStages').insertAdjacentHTML('beforeend',
+    '<div class="grid2" style="margin-top:8px">'+
+    '<div><label for="profile_temp'+i+'">'+L('Punkt ','Point ')+(i+1)+' (°C)</label>'+
+    '<input type="number" id="profile_temp'+i+'" min="-55" max="125" step="1" required></div>'+
+    '<div><label for="profile_pct'+i+'">'+L('Leistung (%)','Power (%)')+'</label>'+
+    '<input type="number" id="profile_pct'+i+'" min="0" max="100" step="1" required></div></div>');
+}
+
+function fillProfile(profile){
+  if(!profileLoaded) fillProfileFields(profile);
+  gid('manualLevel').hidden=profile.enabled;
+  gid('boostSection').hidden=profile.enabled;
+  gid('profileState').textContent=!profile.enabled ? L('Profil aus','Profile off') :
+    profile.level===null ? L('Profil aktiv · kein gültiger Außenmesswert','Profile active · no valid outdoor reading') :
+    L('Profil aktiv · Basisleistung: ','Profile active · base power: ')+profile.level+' %';
+}
+
+function saveProfile(event){
+  event.preventDefault();
+  var fields=gid('profileFields');
+  if(fields.disabled) return;
+  var msg=gid('profileMsg');
+  var data=new URLSearchParams({
+    enabled:gid('profile_enabled').checked?'1':'0',
+    cutoff:gid('profile_cutoff').value
+  });
+  for(var i=0;i<5;i++){
+    data.set('temp'+i,gid('profile_temp'+i).value);
+    data.set('pct'+i,gid('profile_pct'+i).value);
+  }
+  msg.textContent='';
+  fields.disabled=true;
+  fetch('/api/heat/profile',{method:'POST',body:data})
+    .then(function(r){return r.json();}).then(function(d){
+      if(d.ok){
+        fillProfileFields(d.heat.temp_profile);
+        fill(d.heat);
+        msg.textContent=L('Gespeichert','Saved');
+      }else if(d.err==='outdoor_sensor_required'){
+        msg.textContent=L('Erst einen Außenfühler ohne Griff-Zuordnung speichern.','Save an outdoor sensor without grip assignment first.');
+      }else if(d.err==='invalid_profile'){
+        msg.textContent=L('Temperaturen müssen unter dem Abschaltwert liegen und von Zeile zu Zeile sinken.',
+                          'Temperatures must be below the cutoff and decrease from row to row.');
+      }else{
+        msg.textContent=L('Profil konnte nicht gespeichert werden.','Could not save the profile.');
+      }
+    }).catch(function(){
+      msg.textContent=L('Keine Verbindung','No connection');
+    }).finally(function(){fields.disabled=false;});
+}
+
 function fill(d){
   FMIN=d.freq_min||100; FMAX=d.freq_max||20000;
   gid('mode').value=d.mode;
@@ -297,8 +456,8 @@ function fill(d){
   if(document.activeElement!==gid('boost_after')) gid('boost_after').value=d.boost_after;
   if(document.activeElement!==gid('boost_sec'))   gid('boost_sec').value=d.boost_sec;
   if(document.activeElement!==gid('min_volt')) gid('min_volt').value=d.min_volt;
-  if(document.activeElement!==gid('sensor_pin')) gid('sensor_pin').value=d.sensor_pin;
-  gid('stTemp').textContent='DS18B20: '+(d.sensor_error || (d.sensor_temp===null?'--':d.sensor_temp.toFixed(2)+' °C'));
+  fillSensor(d);
+  fillProfile(d.temp_profile);
   gid('invert').checked=d.invert===true;
   gid('autoBox').style.display=(String(d.mode)==='2')?'':'none';
   var bs=gid('boostState');
@@ -314,8 +473,9 @@ function fill(d){
     }
   }
   var hc=gid('holdCalc');
-  if(hc) hc.textContent=L('Im Halt also '+d.hold_pct+'% ('+d.reduce+'% unter '+d.level+'% Fahrleistung)',
-                          'So '+d.hold_pct+'% while stopped ('+d.reduce+'% below '+d.level+'% riding power)');
+  var base=d.temp_profile.enabled?(d.temp_profile.level||0):d.level;
+  if(hc) hc.textContent=L('Im Halt also '+d.hold_pct+'% ('+d.reduce+'% unter '+base+'% Basisleistung)',
+                          'So '+d.hold_pct+'% while stopped ('+d.reduce+'% below '+base+'% base power)');
   gid('outVal').textContent=d.out+'%';
   gid('outVal').style.color=d.active?'var(--ok)':'var(--text3)';
   var w=why(d.reason);
@@ -366,8 +526,7 @@ function body(){
     erpm_on:  parseInt(gid('erpm_on').value)||200,
     lag_s:    parseInt(gid('lag_s').value),
     invert:   gid('invert').checked,
-    min_volt: parseFloat(gid('min_volt').value)||0,
-    sensor_pin: parseInt(gid('sensor_pin').value)
+    min_volt: parseFloat(gid('min_volt').value)||0
   });
 }
 
