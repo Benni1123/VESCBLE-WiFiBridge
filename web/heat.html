@@ -15,8 +15,8 @@
     input[type=range]{width:100%;accent-color:var(--accent);margin-top:6px}
     .rng-row{display:grid;grid-template-columns:1fr 54px;gap:10px;align-items:center;margin-top:6px}
     .rng-val{font-size:13px;color:var(--accent);text-align:right}
-    select,#profileFields input[type=number]{width:100%;padding:8px 10px;background:var(--bg3);border:1px solid var(--border);border-radius:4px;color:var(--text);font-family:inherit;font-size:13px}
-    #profileFields{min-width:0}
+    select,input[type=number]{width:100%;padding:8px 10px;background:var(--bg3);border:1px solid var(--border);border-radius:4px;color:var(--text);font-family:inherit;font-size:13px}
+    fieldset{min-width:0}
     .grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
     .big{font-size:30px;font-weight:700;line-height:1.1}
     .state{padding:12px;border-radius:8px;background:var(--bg3);border:1px solid var(--border2);display:flex;justify-content:space-between;align-items:center;gap:12px}
@@ -54,22 +54,30 @@
       <span id="lbl-stepdown">Stepdown einschalten</span>
     </label>
     <div id="stepdownStatus" style="font-size:12px;color:var(--text2)" aria-live="polite"></div>
+    <a href="#heater-control" id="stepdownLink" hidden>Mit Griffheizung koppeln</a>
     <div class="err" id="stepdownError" style="display:none" role="alert"></div>
   </div>
 
   <div class="section" id="temperature">
-    <h3 id="lbl-sensor-title">Temperatursensor</h3>
-    <div id="sensorStatus" style="font-size:12px;color:var(--text2)" aria-live="polite">DS18B20: --</div>
+    <h3 id="lbl-sensor-title">Temperaturfühler</h3>
     <form onsubmit="saveSensor(event)">
       <fieldset id="sensorFields" disabled style="border:0;padding:0;margin:0">
-        <label for="sensor_pin" style="margin-top:12px" id="lbl-sensor">DS18B20 GPIO (-1 = aus)</label>
-        <input type="text" inputmode="numeric" id="sensor_pin" maxlength="3" placeholder="-1" required pattern="-1|[0-9]{1,2}">
-        <label for="sensor_name" style="margin-top:12px" id="lbl-sensor-name">Sensorname</label>
-        <input type="text" id="sensor_name" maxlength="32" placeholder="DS18B20">
-        <label class="checkbox-row" style="margin-top:12px">
-          <input type="checkbox" id="sensor_for_heat">
-          <span id="lbl-sensor-grip">Der Griffheizung zuordnen</span>
-        </label>
+        <div class="grid2" style="margin-top:12px">
+          <div>
+            <label for="outdoor_pin" id="lbl-outdoor">Außenfühler GPIO (−1 = aus)</label>
+            <input type="number" id="outdoor_pin" min="-1" max="48" step="1" required>
+            <label for="outdoor_name" id="lbl-outdoor-name">Name</label>
+            <input type="text" id="outdoor_name" maxlength="32">
+            <div id="outdoorStatus" style="font-size:12px;color:var(--text2)"></div>
+          </div>
+          <div>
+            <label for="grip_pin" id="lbl-grip">Grifffühler GPIO (−1 = aus)</label>
+            <input type="number" id="grip_pin" min="-1" max="48" step="1" required>
+            <label for="grip_name" id="lbl-grip-name">Name</label>
+            <input type="text" id="grip_name" maxlength="32">
+            <div id="gripStatus" style="font-size:12px;color:var(--text2)"></div>
+          </div>
+        </div>
         <div class="info-note" id="lbl-sensor-hint"></div>
         <div class="btnrow"><button type="submit" class="btn" id="btn-sensor-save">Speichern</button></div>
       </fieldset>
@@ -83,12 +91,14 @@
     <div class="state">
       <div>
         <div class="big" id="outVal">--</div>
+        <div id="outWatts" style="font-size:12px;color:var(--text2)"></div>
         <div style="font-size:11px;color:var(--text3)" id="outWhy">&nbsp;</div>
       </div>
       <div style="text-align:right;font-size:12px;color:var(--text2)">
         <div id="stErpm">ERPM --</div>
         <div id="stVolt">-- V</div>
-        <div id="stTemp" hidden></div>
+        <div id="stOutdoor" hidden></div>
+        <div id="stGrip" hidden></div>
       </div>
     </div>
     <div class="err" id="pinErr" style="display:none"></div>
@@ -128,6 +138,34 @@
       <div style="margin-top:12px"><label id="lbl-erpm">ERPM-Schwelle</label><input type="text" id="erpm_on" maxlength="6" placeholder="200"></div>
       <div class="info-note" id="lbl-erpm-hint"></div>
     </div>
+  </div>
+
+  <div class="section" id="heater-control">
+    <h3 id="lbl-control-title">Leistung und Griffregelung</h3>
+    <form onsubmit="saveControl(event)">
+      <fieldset id="controlFields" disabled style="border:0;padding:0;margin:0">
+        <div class="grid2">
+          <div><label for="heater_voltage" id="lbl-heater-voltage">Heizspannung (V)</label>
+          <input type="number" id="heater_voltage" min="0" max="200" step="0.01" required></div>
+          <div><label for="heater_resistance" id="lbl-heater-resistance">Heizwiderstand (Ω)</label>
+          <input type="number" id="heater_resistance" min="0" max="10000" step="0.001" required></div>
+        </div>
+        <div class="info-note" id="lbl-power-hint"></div>
+        <label class="checkbox-row" style="margin-top:12px">
+          <input type="checkbox" id="stepdown_linked">
+          <span id="lbl-stepdown-linked">Stepdown mit Griffheizung schalten</span>
+        </label>
+        <label class="checkbox-row" style="margin-top:12px">
+          <input type="checkbox" id="grip_enabled">
+          <span id="lbl-grip-enabled">Griff-Zieltemperatur regeln</span>
+        </label>
+        <label for="grip_target" id="lbl-grip-target">Griff-Zieltemperatur (°C)</label>
+        <input type="number" id="grip_target" min="10" max="50" step="1" required>
+        <div class="info-note" id="lbl-grip-hint"></div>
+        <div class="btnrow"><button type="submit" class="btn" id="btn-control-save">Speichern</button></div>
+      </fieldset>
+    </form>
+    <div id="controlMsg" style="min-height:16px;margin-top:8px;font-size:12px;color:var(--accent)" role="status"></div>
   </div>
 
   <div class="section" id="outdoor-profile">
@@ -235,13 +273,26 @@ function tr(){
   s('lbl-hw-t','Hardware','Hardware');
   s('lbl-invert','Ausgang invertiert (Treiber schaltet bei LOW ein)','Output inverted (driver switches on at LOW)');
   s('lbl-minv','Unterspannungsabschaltung (V, 0 = aus)','Low-voltage cutoff (V, 0 = off)');
-  s('lbl-sensor','DS18B20 GPIO (-1 = aus)','DS18B20 GPIO (-1 = off)');
-  s('lbl-sensor-title','Temperatursensor','Temperature sensor');
-  s('lbl-sensor-name','Sensorname','Sensor name');
-  s('lbl-sensor-grip','Der Griffheizung zuordnen','Assign to grip heater');
+  s('lbl-sensor-title','Temperaturfühler','Temperature sensors');
+  s('lbl-outdoor','Außenfühler GPIO (−1 = aus)','Outdoor sensor GPIO (−1 = off)');
+  s('lbl-grip','Grifffühler GPIO (−1 = aus)','Grip sensor GPIO (−1 = off)');
+  s('lbl-outdoor-name','Name','Name');
+  s('lbl-grip-name','Name','Name');
   s('btn-sensor-save','Speichern','Save');
-  s('lbl-sensor-hint','Beim Außenfühler den Haken weglassen. Ein DS18B20 mit 3,3 V und 4,7 kΩ Pull-up an der Datenleitung; keine parasitäre Versorgung.',
-                     'Leave the checkbox clear for an outdoor sensor. Use one DS18B20 with 3.3 V power and a 4.7 kΩ data pull-up; no parasitic power.');
+  s('lbl-sensor-hint','Je GPIO ein DS18B20 mit eigener 3,3-V-Versorgung und 4,7 kΩ Pull-up. Beide Fühler sind optional.',
+                     'Use one DS18B20 per GPIO with 3.3 V power and a 4.7 kΩ pull-up. Both sensors are optional.');
+  s('stepdownLink','Stepdown-Kopplung einstellen','Configure stepdown linkage');
+  s('lbl-control-title','Leistung und Griffregelung','Power and grip temperature');
+  s('lbl-heater-voltage','Heizspannung (V)','Heater voltage (V)');
+  s('lbl-heater-resistance','Heizwiderstand (Ω)','Heater resistance (Ω)');
+  s('lbl-power-hint','Spannung direkt an der Heizung (bei Stepdown dessen Ausgangsspannung). Schätzung aus U²/R und PWM; 0 deaktiviert die Anzeige.',
+    'Use the voltage across the heater (the converter output if using stepdown). Estimate from V²/R and PWM; 0 disables the estimate.');
+  s('lbl-stepdown-linked','Stepdown mit Griffheizung schalten','Switch stepdown with grip heater');
+  s('lbl-grip-enabled','Griff-Zieltemperatur regeln','Regulate to a grip target');
+  s('lbl-grip-target','Griff-Zieltemperatur (°C)','Grip target (°C)');
+  s('lbl-grip-hint','Schaltet am Ziel ab und gibt die Heizleistung 1 °C darunter wieder frei. Auch mit Außenprofil möglich. Ohne gültigen Griffmesswert bleibt die Heizung aus.',
+    'Stops heating at the target, resumes 1 °C below it, and can be combined with the outdoor profile. The heater stays off without a valid grip reading.');
+  s('btn-control-save','Speichern','Save');
   s('lbl-profile-title','Außentemperatur-Profil','Outdoor temperature profile');
   s('lbl-profile-enabled','Heizleistung nach Außentemperatur','Set heat output by outdoor temperature');
   s('lbl-profile-cutoff','Ab dieser Außentemperatur aus (°C)','Turn off at or above (°C)');
@@ -279,6 +330,10 @@ function why(r){
     undervolt:L('Unterspannung — Akku schonen','low voltage — protecting the pack'),
     temp_missing:L('Kein gültiger Außenmesswert','No valid outdoor reading'),
     temp_off:L('Außenprofil: Heizung aus','Outdoor profile: heater off'),
+    grip_missing:L('Kein gültiger Griffmesswert','No valid grip reading'),
+    grip_target:L('Griff-Zieltemperatur erreicht','Grip target reached'),
+    stepdown_missing:L('Kein gültiger Stepdown-GPIO','No valid stepdown GPIO'),
+    stepdown_start:L('Stepdown startet','Stepdown starting'),
     test:L('Testlauf','test run'),
     nopin:L('kein gueltiger GPIO','no valid GPIO'),
     disabled:L('in der Konfiguration abgeschaltet','disabled in configuration')
@@ -306,9 +361,10 @@ var stepdownPending=false, stepdownRequest=0, stepdownState;
 function fillStepdown(d){
   stepdownState=d;
   gid('stepdown').checked=d.stepdown_on===true;
-  gid('stepdown').disabled=stepdownPending || !d.stepdown_ready;
+  gid('stepdown').disabled=stepdownPending || !d.stepdown_ready || d.stepdown_linked;
   gid('stepdownStatus').textContent=d.stepdown_ready
-    ? 'GPIO '+d.stepdown_pin+' · '+(d.stepdown_on?L('An','On'):L('Aus','Off'))
+    ? 'GPIO '+d.stepdown_pin+' · '+(d.stepdown_on?L('An','On'):L('Aus','Off'))+
+      (d.stepdown_linked?' · '+L('Automatisch mit Griffheizung','Automatic with grip heater'):'')
     : d.stepdown_error || L('GPIO unter Config → Stepdown einstellen.','Set a GPIO under Config → Stepdown.');
 }
 
@@ -337,21 +393,28 @@ function setStepdown(){
 
 var sensorLoaded=false;
 function fillSensorFields(d){
-  gid('sensor_pin').value=d.sensor_pin;
-  gid('sensor_name').value=d.sensor_name||'';
-  gid('sensor_for_heat').checked=d.sensor_for_heat===true;
+  ['outdoor','grip'].forEach(function(role){
+    var sensor=d[role+'_sensor'];
+    gid(role+'_pin').value=sensor.pin;
+    gid(role+'_name').value=sensor.name||'';
+  });
   gid('sensorFields').disabled=false;
   sensorLoaded=true;
 }
 
 function fillSensor(d){
   if(!sensorLoaded) fillSensorFields(d);
-  var temp=d.sensor_pin<0 ? L('Aus','Off') :
-    d.sensor_error || (typeof d.sensor_temp==='number' ? d.sensor_temp.toFixed(2)+' °C' : L('Kein Messwert','No reading'));
-  var reading=(d.sensor_name||'DS18B20')+': '+temp;
-  if(gid('sensorStatus').textContent!==reading) gid('sensorStatus').textContent=reading;
-  gid('stTemp').hidden=d.sensor_pin<0 || (!d.sensor_for_heat && !d.temp_profile.enabled);
-  gid('stTemp').textContent=reading;
+  ['outdoor','grip'].forEach(function(role){
+    var sensor=d[role+'_sensor'];
+    var label=role==='outdoor'?L('Außen','Outdoor'):L('Griff','Grip');
+    var temp=sensor.pin<0 ? L('Aus','Off') :
+      sensor.error || (typeof sensor.temp==='number' ? sensor.temp.toFixed(2)+' °C' : L('Kein Messwert','No reading'));
+    var reading=(sensor.name||label)+': '+temp;
+    gid(role+'Status').textContent=reading;
+    var status=gid(role==='outdoor'?'stOutdoor':'stGrip');
+    status.hidden=sensor.pin<0;
+    status.textContent=reading;
+  });
 }
 
 function saveSensor(event){
@@ -360,9 +423,10 @@ function saveSensor(event){
   if(fields.disabled) return;
   var msg=gid('sensorMsg');
   var data=new URLSearchParams({
-    sensor_pin:gid('sensor_pin').value,
-    sensor_name:gid('sensor_name').value,
-    sensor_for_heat:gid('sensor_for_heat').checked?'1':'0'
+    outdoor_pin:gid('outdoor_pin').value,
+    outdoor_name:gid('outdoor_name').value,
+    grip_pin:gid('grip_pin').value,
+    grip_name:gid('grip_name').value
   });
   msg.textContent='';
   fields.disabled=true;
@@ -373,6 +437,52 @@ function saveSensor(event){
         fill(d.heat);
       }
       msg.textContent=d.ok?L('Gespeichert','Saved'):(d.err||L('Fehler','Error'));
+    }).catch(function(){
+      msg.textContent=L('Keine Verbindung','No connection');
+    }).finally(function(){fields.disabled=false;});
+}
+
+var controlLoaded=false;
+function fillControl(d){
+  gid('heater_voltage').value=d.heater_voltage;
+  gid('heater_resistance').value=d.heater_resistance;
+  gid('stepdown_linked').checked=d.stepdown_linked;
+  gid('grip_enabled').checked=d.grip_enabled;
+  gid('grip_target').value=d.grip_target;
+  gid('controlFields').disabled=false;
+  controlLoaded=true;
+}
+
+function saveControl(event){
+  event.preventDefault();
+  var fields=gid('controlFields');
+  if(fields.disabled) return;
+  var data=new URLSearchParams({
+    voltage:gid('heater_voltage').value,
+    resistance:gid('heater_resistance').value,
+    stepdown:gid('stepdown_linked').checked?'1':'0',
+    grip_enabled:gid('grip_enabled').checked?'1':'0',
+    grip_target:gid('grip_target').value
+  });
+  var msg=gid('controlMsg');
+  msg.textContent='';
+  fields.disabled=true;
+  fetch('/api/heat/control',{method:'POST',body:data})
+    .then(function(r){return r.json();}).then(function(d){
+      if(d.ok){
+        fillControl(d.heat);
+        fillStepdown(d.heat);
+        fill(d.heat);
+        msg.textContent=L('Gespeichert','Saved');
+      }else if(d.err==='grip_sensor_required'){
+        msg.textContent=L('Erst einen Grifffühler konfigurieren.','Configure a grip sensor first.');
+      }else if(d.err==='stepdown_required'){
+        msg.textContent=L('Erst einen Stepdown-GPIO unter Config einstellen.','Set a stepdown GPIO under Config first.');
+      }else if(d.err==='invalid_control'){
+        msg.textContent=L('Ungültiger Wert für Heizspannung, Widerstand oder Griff-Zieltemperatur.','Invalid heater voltage, resistance or grip target.');
+      }else{
+        msg.textContent=L('Einstellungen konnten nicht gespeichert werden.','Could not save settings.');
+      }
     }).catch(function(){
       msg.textContent=L('Keine Verbindung','No connection');
     }).finally(function(){fields.disabled=false;});
@@ -430,7 +540,7 @@ function saveProfile(event){
         fill(d.heat);
         msg.textContent=L('Gespeichert','Saved');
       }else if(d.err==='outdoor_sensor_required'){
-        msg.textContent=L('Erst einen Außenfühler ohne Griff-Zuordnung speichern.','Save an outdoor sensor without grip assignment first.');
+        msg.textContent=L('Erst einen Außenfühler konfigurieren.','Configure an outdoor sensor first.');
       }else if(d.err==='invalid_profile'){
         msg.textContent=L('Temperaturen müssen unter dem Abschaltwert liegen und von Zeile zu Zeile sinken.',
                           'Temperatures must be below the cutoff and decrease from row to row.');
@@ -457,6 +567,7 @@ function fill(d){
   if(document.activeElement!==gid('boost_sec'))   gid('boost_sec').value=d.boost_sec;
   if(document.activeElement!==gid('min_volt')) gid('min_volt').value=d.min_volt;
   fillSensor(d);
+  if(!controlLoaded) fillControl(d);
   fillProfile(d.temp_profile);
   gid('invert').checked=d.invert===true;
   gid('autoBox').style.display=(String(d.mode)==='2')?'':'none';
@@ -477,6 +588,9 @@ function fill(d){
   if(hc) hc.textContent=L('Im Halt also '+d.hold_pct+'% ('+d.reduce+'% unter '+base+'% Basisleistung)',
                           'So '+d.hold_pct+'% while stopped ('+d.reduce+'% below '+base+'% base power)');
   gid('outVal').textContent=d.out+'%';
+  gid('outWatts').textContent=typeof d.power_w==='number'
+    ? '≈ '+d.power_w.toLocaleString(de()?'de-DE':'en',{maximumFractionDigits:1})+' W'
+    : '';
   gid('outVal').style.color=d.active?'var(--ok)':'var(--text3)';
   var w=why(d.reason);
   if(d.reason==='test'&&d.test_left>0) w+=' ('+d.test_left+'s)';
@@ -506,6 +620,7 @@ function status(){
     // stehen in /api/info, das hier ohnehin geholt wird.
     modsApply(d.leds_enabled===true, true);   // Heizungsreiter ist hier aktiv
     gid('heaterControls').hidden=d.heat_enabled!==true;
+    gid('stepdownLink').hidden=d.heat_enabled!==true;
     gid('tab-heat').textContent=d.heat_enabled===true?L('Heizung','Heater'):'Stepdown';
     if(d.heat){
       fill(d.heat);

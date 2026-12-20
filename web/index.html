@@ -675,6 +675,10 @@ function heatWhy(r){
          undervolt:de()?'Unterspannung':'low voltage',
          temp_missing:de()?'Kein gültiger Außenmesswert':'No valid outdoor reading',
          temp_off:de()?'Außenprofil: Heizung aus':'Outdoor profile: heater off',
+         grip_missing:de()?'Kein gültiger Griffmesswert':'No valid grip reading',
+         grip_target:de()?'Griff-Zieltemperatur erreicht':'Grip target reached',
+         stepdown_missing:de()?'Kein gültiger Stepdown-GPIO':'No valid stepdown GPIO',
+         stepdown_start:de()?'Stepdown startet':'Stepdown starting',
          test:de()?'Testlauf':'test run',
          nopin:de()?'kein g\u00fcltiger GPIO':'no valid GPIO',
          disabled:de()?'in der Konfiguration abgeschaltet':'disabled in configuration'};
@@ -684,6 +688,11 @@ function heatMode(m){
   if(m===0) return de()?'Aus':'Off';
   if(m===1) return de()?'An (immer)':'On (always)';
   return de()?'Auto (nur beim Fahren)':'Auto (only while riding)';
+}
+function heatSensorRow(sensor, label){
+  if(!sensor || sensor.pin<0) return '';
+  var temp=sensor.error || (typeof sensor.temp==='number'?sensor.temp.toFixed(2)+' °C':(de()?'Kein Messwert':'No reading'));
+  return '<div class="info-row"><span>'+esc(sensor.name||label)+'</span><span class="info-val">'+esc(temp)+'</span></div>';
 }
 applyHints();
 
@@ -752,17 +761,16 @@ function loadInfo(){
       '<div class="info-row" style="'+(d.vesc_connected?'':'opacity:0.4')+'"><span>Temp Motor</span><span class="info-val">'+d.vesc_temp_motor+' °C</span></div>'+
       '<div class="info-row" style="'+(d.vesc_connected?'':'opacity:0.4')+'"><span>'+(de()?'Fehlercode':'Fault')+'</span><span class="info-val" style="color:'+(d.vesc_fault===0?'#81c784':'#e57373')+'">'+(d.vesc_fault_str||'OK')+'</span></div>'+
       '<div class="info-row" style="'+(d.vesc_connected?'':'opacity:0.4')+'"><span>ERPM</span><span class="info-val">'+d.vesc_erpm+'</span></div>'+
-      (d.heat&&d.heat.sensor_pin>=0?
-        '<div style="margin:10px 0 6px;font-size:11px;color:#666;text-transform:uppercase;letter-spacing:1px">'+(de()?'Temperatursensor':'Temperature sensor')+'</div>'+
-        '<div class="info-row"><span>'+esc(d.heat.sensor_name||'DS18B20')+'</span><span class="info-val">'+
-        esc(d.heat.sensor_error || (typeof d.heat.sensor_temp==='number'?d.heat.sensor_temp.toFixed(2)+' °C':(de()?'Kein Messwert':'No reading')))+'</span></div>':'')+
+      (d.heat ? heatSensorRow(d.heat.outdoor_sensor,de()?'Außentemperatur':'Outdoor temperature')+
+                heatSensorRow(d.heat.grip_sensor,de()?'Grifftemperatur':'Grip temperature') : '')+
       // ── Griffheizung ──
       // Nur anzeigen, wenn sie ueberhaupt eingerichtet ist (Modus nicht Aus
       // oder ein GPIO gesetzt). Eine Zeile "Heizung: aus", die bei niemandem
       // je etwas anderes sagt, ist nur Rauschen auf der Startseite.
       (d.heat_enabled&&d.heat&&(d.heat.mode!==0||d.heat.pin>=0)?(
         '<div style="margin:10px 0 6px;font-size:11px;color:#666;text-transform:uppercase;letter-spacing:1px">'+(de()?'Griffheizung':'Grip heater')+'</div>'+
-        '<div class="info-row"><span>'+(de()?'Leistung':'Power')+'</span><span class="info-val" style="color:'+(d.heat.active?'var(--ok)':'var(--text3)')+'">'+d.heat.out+' %'+(d.heat.active?'':' ('+(de()?'aus':'off')+')')+'</span></div>'+
+         '<div class="info-row"><span>'+(de()?'Leistung':'Power')+'</span><span class="info-val" style="color:'+(d.heat.active?'var(--ok)':'var(--text3)')+'">'+d.heat.out+' %'+(d.heat.active?'':' ('+(de()?'aus':'off')+')')+'</span></div>'+
+        (typeof d.heat.power_w==='number'?'<div class="info-row"><span>'+(de()?'Heizleistung (geschätzt)':'Estimated heating power')+'</span><span class="info-val">≈ '+d.heat.power_w.toLocaleString(de()?'de-DE':'en',{maximumFractionDigits:1})+' W</span></div>':'')+
         '<div class="info-row"><span>'+(de()?'Grund':'Reason')+'</span><span class="info-val">'+esc(heatWhy(d.heat.reason))+(d.heat.reason==='test'&&d.heat.test_left>0?' ('+d.heat.test_left+'s)':'')+'</span></div>'+
         '<div class="info-row"><span>'+(de()?'Modus':'Mode')+'</span><span class="info-val">'+esc(heatMode(d.heat.mode))+'</span></div>'+
         '<div class="info-row"><span>GPIO / PWM</span><span class="info-val">'+(d.heat.pin>=0?'GPIO'+d.heat.pin:(de()?'nicht gesetzt':'unset'))+' / '+d.heat.freq+' Hz</span></div>'+

@@ -127,20 +127,45 @@ static float hMinVolt = 0.0f;   // Unterspannungsabschaltung, 0 = aus
 // Bruecke haengt? Standard an. Abschaltbar im API-Tab, falls VESC Tool oder
 // die App mit dem unverlangten Antwortpaket nicht zurechtkommen.
 static bool  hInject  = true;
-// Ein DS18B20 pro Datenleitung: am Griff zur Anzeige oder außen fürs Profil.
+// Zwei unabhängige OneWire-Datenleitungen, je ein DS18B20.
 struct HeatSensorConfig {
   int32_t pin = -1;
   uint8_t forGrip = 0;
   char name[129] = {};
 };
-static HeatSensorConfig hSensorConfig;
-static OneWire hSensor;
-static bool hSensorConverting = false;
-static bool hSensorValid = false;
-static float hSensorTemp = 0;
-static uint32_t hSensorStarted = 0;
-static uint32_t hSensorSampleMs = 0;
-static String hSensorError;
+enum HeatSensorRole { HEAT_OUTDOOR, HEAT_GRIP, HEAT_SENSOR_COUNT };
+static HeatSensorConfig hSensors[HEAT_SENSOR_COUNT];
+struct HeatSensorReading {
+  OneWire bus;
+  bool converting = false;
+  bool valid = false;
+  float temp = 0;
+  uint32_t started = 0;
+  uint32_t sampled = 0;
+  String error;
+};
+static HeatSensorReading hReadings[HEAT_SENSOR_COUNT];
+
+struct HeatControlConfig {
+  float voltage = 24.0f;
+  float resistance = 0;
+  uint8_t stepdown = 0;
+  uint8_t gripEnabled = 0;
+  uint8_t gripTarget = 35;
+};
+static HeatControlConfig hControl;
+static bool hGripAtTarget = false;
+
+static bool heatControlValid(const HeatControlConfig &config) {
+  return config.voltage >= 0 && config.voltage <= 200 &&
+         (config.resistance == 0 || (config.resistance >= 0.01f && config.resistance <= 10000)) &&
+         config.stepdown <= 1 && config.gripEnabled <= 1 &&
+         config.gripTarget >= 10 && config.gripTarget <= 50;
+}
+
+static HeatSensorRole heatLegacySensor() {
+  return hSensors[HEAT_OUTDOOR].pin < 0 && hSensors[HEAT_GRIP].pin >= 0 ? HEAT_GRIP : HEAT_OUTDOOR;
+}
 
 struct HeatTempProfile {
   uint8_t enabled = 0;
@@ -161,20 +186,22 @@ static bool heatTempProfileValid(const HeatTempProfile &profile) {
   return true;
 }
 
-static bool heatSensorFresh(uint32_t now) {
-  return hSensorValid && (uint32_t)(now - hSensorSampleMs) < 3000UL;
+static bool heatSensorFresh(HeatSensorRole role, uint32_t now) {
+  const auto &reading = hReadings[role];
+  return reading.valid && (uint32_t)(now - reading.sampled) < 3000UL;
 }
 
 // -1 bedeutet, dass es keinen gültigen Außenmesswert gibt.
 static int heatTempLevel(uint32_t now) {
-  if (hSensorConfig.pin < 0 || hSensorConfig.forGrip || !heatSensorFresh(now)) return -1;
-  if (hSensorTemp >= hTempProfile.cutoff) return 0;
-  if (hSensorTemp >= hTempProfile.thresholds[0]) return hTempProfile.levels[0];
+  if (!heatSensorFresh(HEAT_OUTDOOR, now)) return -1;
+  float temp = hReadings[HEAT_OUTDOOR].temp;
+  if (temp >= hTempProfile.cutoff) return 0;
+  if (temp >= hTempProfile.thresholds[0]) return hTempProfile.levels[0];
   for (size_t i = 1; i < sizeof(hTempProfile.thresholds); ++i) {
     int colder = hTempProfile.thresholds[i];
-    if (hSensorTemp < colder) continue;
+    if (temp < colder) continue;
     int warmer = hTempProfile.thresholds[i - 1];
-    float fraction = (warmer - hSensorTemp) / (warmer - colder);
+    float fraction = (warmer - temp) / (warmer - colder);
     int warmLevel = hTempProfile.levels[i - 1];
     return (int)(warmLevel + fraction * (hTempProfile.levels[i] - warmLevel) + 0.5f);
   }
@@ -198,6 +225,7 @@ static String   hReason     = "off";   // warum die aktuelle Leistung anliegt
 static String   hPinError;             // leer = GPIO in Ordnung
 static int      hStepdownOutput = -1;  // GPIO, der aktuell als Ausgang eingerichtet ist
 static bool     hStepdownOn = false;  // manueller Zustand, absichtlich nicht gespeichert
+static uint32_t hStepdownStarted = 0;
 static String   hStepdownError;
 
 // ── Fuer das Protokoll ──────────────────────────────────────────────────────
@@ -244,7 +272,7 @@ bool heatStepdownUsesPin(int pin) {
 }
 
 bool heatSensorUsesPin(int pin) {
-  return pin >= 0 && pin == hSensorConfig.pin;
+  return pin >= 0 && (pin == hSensors[HEAT_OUTDOOR].pin || pin == hSensors[HEAT_GRIP].pin);
 }
 
 static String heatSensorPinProblem(int pin, int pwmPin, int stepdownPin) {
@@ -258,19 +286,26 @@ static String heatSensorPinProblem(int pin, int pwmPin, int stepdownPin) {
   return "";
 }
 
-static String heatStepdownPinProblem(int pin, int pwmPin, int sensorPin) {
+static String heatStepdownPinProblem(int pin, int pwmPin, const HeatSensorConfig (&sensors)[HEAT_SENSOR_COUNT]) {
   if (pin == -1) return "";
   if (pin < -1) return "GPIO muss -1 oder 0 bis 48 sein";
   String error = heatPinProblem(pin);
   if (error.length()) return error;
   if (pin == pwmPin) return "GPIO durch Heizungs-PWM belegt";
-  if (pin == sensorPin) return "GPIO durch DS18B20 belegt";
+  if (pin == sensors[HEAT_OUTDOOR].pin || pin == sensors[HEAT_GRIP].pin) return "GPIO durch DS18B20 belegt";
   if (ledsUsesPin(pin)) return "GPIO durch LED belegt";
   return "";
 }
 
+static void heatSetStepdown(bool on) {
+  if (hStepdownOutput < 0 || hStepdownOn == on) return;
+  digitalWrite(hStepdownOutput, on ? HIGH : LOW);
+  hStepdownOn = on;
+  if (on) hStepdownStarted = millis();
+}
+
 static void heatApplyStepdown() {
-  hStepdownError = heatStepdownPinProblem(hStepdownPin, hPin, hSensorConfig.pin);
+  hStepdownError = heatStepdownPinProblem(hStepdownPin, hPin, hSensors);
   int pin = hStepdownError.length() ? -1 : hStepdownPin;
   if (pin == hStepdownOutput) return;
 
@@ -334,14 +369,25 @@ static void heatLoadNvs() {
   hInvert  = p.getBool ("inv",     false);
   hMinVolt = p.getFloat("minv",    0.0f);
   hInject  = p.getBool ("inject",  true);
-  if (p.getBytesLength("sensorcfg") != sizeof(hSensorConfig) ||
-      p.getBytes("sensorcfg", &hSensorConfig, sizeof(hSensorConfig)) != sizeof(hSensorConfig)) {
-    hSensorConfig = HeatSensorConfig{};
-    hSensorConfig.pin = p.getInt("sensorpin", -1);
-    hSensorConfig.forGrip = hSensorConfig.pin >= 0;
+  if (p.getBytesLength("sensors") != sizeof(hSensors) ||
+      p.getBytes("sensors", &hSensors, sizeof(hSensors)) != sizeof(hSensors)) {
+    HeatSensorConfig legacy;
+    if (p.getBytesLength("sensorcfg") != sizeof(legacy) ||
+        p.getBytes("sensorcfg", &legacy, sizeof(legacy)) != sizeof(legacy)) {
+      legacy.pin = p.getInt("sensorpin", -1);
+      legacy.forGrip = legacy.pin >= 0;
+    }
+    hSensors[legacy.forGrip ? HEAT_GRIP : HEAT_OUTDOOR] = legacy;
   }
-  hSensorConfig.name[sizeof(hSensorConfig.name) - 1] = '\0';
-  if (hSensorConfig.pin < -1 || hSensorConfig.pin > 48) hSensorConfig.pin = -1;
+  for (auto &sensor : hSensors) {
+    sensor.name[sizeof(sensor.name) - 1] = '\0';
+    if (sensor.pin < -1 || sensor.pin > 48) sensor.pin = -1;
+  }
+  if (p.getBytesLength("heatcontrol") != sizeof(hControl) ||
+      p.getBytes("heatcontrol", &hControl, sizeof(hControl)) != sizeof(hControl) ||
+      !heatControlValid(hControl)) {
+    hControl = HeatControlConfig{};
+  }
   if (p.getBytesLength("tempprofile") != sizeof(hTempProfile) ||
       p.getBytes("tempprofile", &hTempProfile, sizeof(hTempProfile)) != sizeof(hTempProfile) ||
       !heatTempProfileValid(hTempProfile)) {
@@ -371,16 +417,18 @@ static void heatSaveNvs() {
   p.end();
 }
 
-static bool heatSaveSensorConfig(const HeatSensorConfig &config) {
+static bool heatSaveSensors(const HeatSensorConfig (&sensors)[HEAT_SENSOR_COUNT]) {
   Preferences p;
   if (!p.begin(HEAT_NS, false) ||
-      p.putBytes("sensorcfg", &config, sizeof(config)) != sizeof(config)) return false;
-  if (config.pin != hSensorConfig.pin) {
-    hSensorValid = false;
-    hSensorConverting = false;
-    hSensorError = "";
+      p.putBytes("sensors", &sensors, sizeof(sensors)) != sizeof(sensors)) return false;
+  for (int i = 0; i < HEAT_SENSOR_COUNT; ++i) {
+    if (sensors[i].pin != hSensors[i].pin) {
+      hReadings[i].valid = false;
+      hReadings[i].converting = false;
+      hReadings[i].error = "";
+    }
+    hSensors[i] = sensors[i];
   }
-  hSensorConfig = config;
   return true;
 }
 
@@ -398,11 +446,15 @@ static inline int heatDutyFor(int pct) {
 }
 
 static void heatDetach() {
-  if (!hAttached) return;
+  if (!hAttached) {
+    if (hControl.stepdown) heatSetStepdown(false);
+    return;
+  }
   // Erst auf "aus" fahren, dann abkoppeln. Umgekehrt bliebe der letzte
   // Pegel am Pin stehen, bis ihn jemand anders anfasst — bei invertierter
   // Treiberstufe waere das volle Leistung.
   ledcWrite(hAttachedPin, heatDutyFor(0));
+  if (hControl.stepdown) heatSetStepdown(false);
   ledcDetach(hAttachedPin);
   pinMode(hAttachedPin, INPUT);
   hAttached     = false;
@@ -447,7 +499,19 @@ static bool heatAttach() {
 }
 
 static void heatWritePct(int pct) {
-  if (!hAttached) { hOutPct = 0; return; }
+  if (!hAttached) {
+    if (hControl.stepdown) heatSetStepdown(false);
+    hOutPct = 0;
+    return;
+  }
+  if (hControl.stepdown && pct > 0) {
+    heatSetStepdown(true);
+    // Eine Regelschleife warten, bevor der Wandler belastet wird.
+    if (!hStepdownOn || (uint32_t)(millis() - hStepdownStarted) < HEAT_TICK_MS) {
+      hOutPct = 0;
+      return;
+    }
+  }
   // Zeitpunkt der letzten tatsaechlichen Heizleistung festhalten. Daran haengt
   // der Boost: nur nach einer langen Pause soll er greifen.
   if (pct > 0) {
@@ -459,6 +523,7 @@ static void heatWritePct(int pct) {
     ledcWrite((uint8_t)hAttachedPin, duty);
     hLastDuty = duty;
   }
+  if (hControl.stepdown && pct == 0) heatSetStepdown(false);
   hOutPct = pct;
 }
 
@@ -521,7 +586,7 @@ static void heatLog(const char *what) {
   } else if (hReason == "temp_missing") {
     line += " - kein aktueller Außenmesswert";
   } else if (hReason == "temp_off") {
-    line += " - Außenprofil bei " + String(hSensorTemp, 2) + " °C auf 0 %";
+    line += " - Außenprofil bei " + String(hReadings[HEAT_OUTDOOR].temp, 2) + " °C auf 0 %";
   } else if (hReason == "test") {
     line += " - Testlauf";
   } else if (hReason == "on") {
@@ -621,41 +686,56 @@ static void heatDecide(bool vescConnected, int32_t erpm, float voltage, uint32_t
 
 // Ein Sensor mit eigener 3,3-V-Versorgung; parasitaere Versorgung wird nicht
 // unterstuetzt. Umwandlung ohne 750-ms-Pause im Hauptloop abwarten.
-static void heatSensorTick(uint32_t now) {
-  if (hSensorConfig.pin < 0) return;
-  hSensorError = heatSensorPinProblem(hSensorConfig.pin, hPin, hStepdownPin);
-  if (hSensorError.length()) {
-    hSensorValid = false;
-    hSensorConverting = false;
+static void heatSensorTick(HeatSensorRole role, uint32_t now) {
+  int pin = hSensors[role].pin;
+  if (pin < 0) return;
+  auto &reading = hReadings[role];
+  auto &bus = reading.bus;
+  reading.error = heatSensorPinProblem(pin, hPin, hStepdownPin);
+  if (hSensors[HEAT_OUTDOOR].pin == hSensors[HEAT_GRIP].pin) {
+    reading.error = "GPIO von beiden Fühlern belegt";
+  }
+  if (reading.error.length()) {
+    reading.valid = false;
+    reading.converting = false;
     return;
   }
-  if (!hSensorConverting) {
-    hSensor.begin((uint8_t)hSensorConfig.pin);
-    if (!hSensor.reset()) { hSensorValid = false; return; }
-    hSensor.skip();
-    hSensor.write(0x44);
-    hSensorStarted = now;
-    hSensorConverting = true;
+  if (!reading.converting) {
+    bus.begin((uint8_t)pin);
+    if (!bus.reset()) { reading.valid = false; return; }
+    bus.skip();
+    bus.write(0x44);
+    reading.started = now;
+    reading.converting = true;
     return;
   }
-  if ((uint32_t)(now - hSensorStarted) < 750) return;
-  hSensorConverting = false;
-  if (!hSensor.reset()) { hSensorValid = false; return; }
-  hSensor.skip();
-  hSensor.write(0xBE);
+  if ((uint32_t)(now - reading.started) < 750) return;
+  reading.converting = false;
+  if (!bus.reset()) { reading.valid = false; return; }
+  bus.skip();
+  bus.write(0xBE);
   uint8_t data[9];
-  for (int i = 0; i < 9; ++i) data[i] = hSensor.read();
+  for (int i = 0; i < 9; ++i) data[i] = bus.read();
   // Ein unterbrochener Bus kann nur Nullen liefern (ebenfalls CRC 0).
   if (data[4] == 0 || OneWire::crc8(data, 8) != data[8]) {
-    hSensorValid = false;
+    reading.valid = false;
     return;
   }
   int16_t raw = (int16_t)((uint16_t)data[1] << 8 | data[0]);
   float temp = raw / 16.0f;
-  if (temp < -55.0f || temp > 125.0f) { hSensorValid = false; return; }
-  hSensorTemp = temp;
-  hSensorSampleMs = now;
-  hSensorValid = true;
+  if (temp < -55.0f || temp > 125.0f) { reading.valid = false; return; }
+  reading.temp = temp;
+  reading.sampled = now;
+  reading.valid = true;
+}
+
+static const char *heatGripBlock(uint32_t now) {
+  if (!hControl.gripEnabled) return nullptr;
+  if (!heatSensorFresh(HEAT_GRIP, now)) return "grip_missing";
+  float temp = hReadings[HEAT_GRIP].temp;
+  if (temp >= hControl.gripTarget) hGripAtTarget = true;
+  else if (temp <= hControl.gripTarget - 1) hGripAtTarget = false;
+  return hGripAtTarget ? "grip_target" : nullptr;
 }
 
 void heatUpdateState(bool vescConnected, int32_t erpm, float voltage) {
@@ -666,7 +746,8 @@ void heatUpdateState(bool vescConnected, int32_t erpm, float voltage) {
   // 49 Tagen fuehrt.
   if (hLastTick != 0 && (int32_t)(now - hLastTick) < (int32_t)HEAT_TICK_MS) return;
   hLastTick = now;
-  heatSensorTick(now);
+  heatSensorTick(HEAT_OUTDOOR, now);
+  heatSensorTick(HEAT_GRIP, now);
 
   // Fuer die Protokollzeilen festhalten, worauf die Entscheidung beruht.
   hLastErpm   = erpm;
@@ -675,6 +756,7 @@ void heatUpdateState(bool vescConnected, int32_t erpm, float voltage) {
   hLastDataMs = (vescStatus.lastUpdate != 0) ? (uint32_t)(now - vescStatus.lastUpdate) : 0;
 
   heatDecide(vescConnected, erpm, voltage, now);
+  if (hControl.stepdown && hStepdownOn && hOutPct == 0) hReason = "stepdown_start";
   heatLogIfChanged();
 }
 
@@ -695,6 +777,11 @@ static void heatDecide(bool vescConnected, int32_t erpm, float voltage, uint32_t
   if (!heatAttach()) {
     hReason = "nopin";
     hOutPct = 0;
+    return;
+  }
+  if (hControl.stepdown && hStepdownOutput < 0) {
+    heatWritePct(0);
+    hReason = "stepdown_missing";
     return;
   }
 
@@ -735,6 +822,13 @@ static void heatDecide(bool vescConnected, int32_t erpm, float voltage, uint32_t
       hReason = level < 0 ? "temp_missing" : "temp_off";
       return;
     }
+  }
+
+  if (const char *gripBlock = heatGripBlock(now)) {
+    hTestUntil = 0;
+    heatWritePct(0);
+    hReason = gripBlock;
+    return;
   }
 
   if (testing) {
@@ -821,6 +915,17 @@ void heatOff() {
 }
 
 // ── Status ───────────────────────────────────────────────────────────────────
+static String heatSensorTempJson(HeatSensorRole role, uint32_t now) {
+  return heatSensorFresh(role, now) ? String(hReadings[role].temp, 2) : String("null");
+}
+
+static String heatSensorJson(HeatSensorRole role, uint32_t now) {
+  return "{\"pin\":" + String(hSensors[role].pin) +
+         ",\"name\":\"" + jsonEscapeDebug(hSensors[role].name) +
+         "\",\"temp\":" + heatSensorTempJson(role, now) +
+         ",\"error\":\"" + hReadings[role].error + "\"}";
+}
+
 String heatStatusJson() {
   uint32_t now = millis();
   long testLeft = 0;
@@ -833,12 +938,23 @@ String heatStatusJson() {
   j += ",\"stepdown_pin\":" + String(hStepdownPin);
   j += ",\"stepdown_ready\":" + String(hStepdownOutput >= 0 ? "true" : "false");
   j += ",\"stepdown_on\":" + String(hStepdownOn ? "true" : "false");
+  j += ",\"stepdown_linked\":" + String(hControl.stepdown ? "true" : "false");
   j += ",\"stepdown_error\":\"" + hStepdownError + "\"";
-  j += ",\"sensor_pin\":" + String(hSensorConfig.pin);
-  j += ",\"sensor_name\":\"" + jsonEscapeDebug(hSensorConfig.name) + "\"";
-  j += ",\"sensor_for_heat\":" + String(hSensorConfig.forGrip ? "true" : "false");
-  j += ",\"sensor_temp\":" + (heatSensorFresh(now) ? String(hSensorTemp, 2) : String("null"));
-  j += ",\"sensor_error\":\"" + hSensorError + "\"";
+  auto role = heatLegacySensor();
+  j += ",\"sensor_pin\":" + String(hSensors[role].pin);
+  j += ",\"sensor_name\":\"" + jsonEscapeDebug(hSensors[role].name) + "\"";
+  j += ",\"sensor_for_heat\":" + String(role == HEAT_GRIP ? "true" : "false");
+  j += ",\"sensor_temp\":" + heatSensorTempJson(role, now);
+  j += ",\"sensor_error\":\"" + hReadings[role].error + "\"";
+  j += ",\"outdoor_sensor\":" + heatSensorJson(HEAT_OUTDOOR, now);
+  j += ",\"grip_sensor\":" + heatSensorJson(HEAT_GRIP, now);
+  j += ",\"grip_enabled\":" + String(hControl.gripEnabled ? "true" : "false");
+  j += ",\"grip_target\":" + String((int)hControl.gripTarget);
+  j += ",\"heater_voltage\":" + String(hControl.voltage, 2);
+  j += ",\"heater_resistance\":" + String(hControl.resistance, 3);
+  j += ",\"power_w\":" + (hControl.voltage > 0 && hControl.resistance > 0
+         ? String(hControl.voltage * hControl.voltage / hControl.resistance * hOutPct / 100.0f, 1)
+         : String("null"));
   int tempLevel = heatTempLevel(now);
   j += ",\"temp_profile\":{\"enabled\":" + String(hTempProfile.enabled ? "true" : "false");
   j += ",\"cutoff\":" + String((int)hTempProfile.cutoff);
@@ -969,6 +1085,40 @@ static bool heatFormInt(const String &arg, int minValue, int maxValue, int &valu
   return true;
 }
 
+static bool heatFormFloat(String arg, float &value) {
+  arg.replace(',', '.');
+  const char *start = arg.c_str();
+  char *end;
+  value = strtof(start, &end);
+  return end != start && (size_t)(end - start) == arg.length();
+}
+
+static bool heatReadSensorForm(WebServer *server, const String &prefix, HeatSensorConfig &sensor) {
+  int pin;
+  if (!heatFormInt(server->arg(prefix + "_pin"), -1, 48, pin) ||
+      !server->hasArg(prefix + "_name")) return false;
+  String name = server->arg(prefix + "_name");
+  name.trim();
+  if (name.length() >= sizeof(sensor.name)) return false;
+  for (unsigned int i = 0; i < name.length(); ++i) {
+    if ((unsigned char)name[i] < 0x20 || name[i] == 0x7f) return false;
+  }
+  sensor.pin = pin;
+  name.toCharArray(sensor.name, sizeof(sensor.name));
+  return true;
+}
+
+static String heatSensorPairProblem(const HeatSensorConfig (&sensors)[HEAT_SENSOR_COUNT], int pwmPin, int stepdownPin) {
+  if (sensors[HEAT_OUTDOOR].pin >= 0 && sensors[HEAT_OUTDOOR].pin == sensors[HEAT_GRIP].pin) {
+    return "Außen- und Grifffühler brauchen unterschiedliche GPIOs";
+  }
+  for (const auto &sensor : sensors) {
+    String error = heatSensorPinProblem(sensor.pin, pwmPin, stepdownPin);
+    if (error.length()) return "DS18B20 GPIO " + String(sensor.pin) + ": " + error;
+  }
+  return "";
+}
+
 // Nach einer Aenderung SOFORT neu entscheiden, statt auf den naechsten Tick zu
 // warten.
 //
@@ -1024,33 +1174,80 @@ void heatSetup(WebServer *server) {
   });
 
   server->on("/api/heat/sensor", HTTP_POST, [server]() {
-    int pin;
-    String name = server->arg("sensor_name");
-    name.trim();
-    String role = server->arg("sensor_for_heat");
-    bool validName = name.length() < sizeof(hSensorConfig.name);
-    for (unsigned int i = 0; i < name.length() && validName; ++i) {
-      validName = (unsigned char)name[i] >= 0x20 && name[i] != 0x7f;
+    HeatSensorConfig sensors[HEAT_SENSOR_COUNT] = {hSensors[HEAT_OUTDOOR], hSensors[HEAT_GRIP]};
+    bool valid;
+    if (server->hasArg("outdoor_pin") || server->hasArg("grip_pin")) {
+      valid = heatReadSensorForm(server, "outdoor", sensors[HEAT_OUTDOOR]) &&
+              heatReadSensorForm(server, "grip", sensors[HEAT_GRIP]);
+    } else {
+      String role = server->arg("sensor_for_heat");
+      auto slot = role == "1" ? HEAT_GRIP : HEAT_OUTDOOR;
+      auto oldSlot = heatLegacySensor();
+      valid = (role == "0" || role == "1") && heatReadSensorForm(server, "sensor", sensors[slot]);
+      if (valid && slot != oldSlot && hSensors[slot].pin < 0) sensors[oldSlot] = HeatSensorConfig{};
     }
-    if (!heatFormInt(server->arg("sensor_pin"), -1, 48, pin) || !validName ||
-        !server->hasArg("sensor_name") || (role != "0" && role != "1")) {
+    if (!valid) {
       server->send(400, "application/json", "{\"ok\":false,\"err\":\"Ungültige Sensoreinstellungen\"}");
       return;
     }
-    String error = heatSensorPinProblem(pin, hPin, hStepdownPin);
+    String error = heatSensorPairProblem(sensors, hPin, hStepdownPin);
     if (error.length()) {
       server->send(400, "application/json", "{\"ok\":false,\"err\":\"" + error + "\"}");
       return;
     }
-    HeatSensorConfig config;
-    config.pin = pin;
-    config.forGrip = role == "1";
-    name.toCharArray(config.name, sizeof(config.name));
-    if (!heatSaveSensorConfig(config)) {
+    bool gripMoved = sensors[HEAT_GRIP].pin != hSensors[HEAT_GRIP].pin;
+    if (!heatSaveSensors(sensors)) {
       server->send(500, "application/json", "{\"ok\":false,\"err\":\"Sensor konnte nicht gespeichert werden\"}");
       return;
     }
+    if (gripMoved) hGripAtTarget = false;
     heatApplyStepdown();
+    heatRecalcNow();
+    server->send(200, "application/json", String("{\"ok\":true,\"heat\":") + heatStatusJson() + "}");
+  });
+
+  server->on("/api/heat/control", HTTP_POST, [server]() {
+    HeatControlConfig config;
+    int stepdown, gripEnabled, target;
+    if (!heatFormFloat(server->arg("voltage"), config.voltage) ||
+        !heatFormFloat(server->arg("resistance"), config.resistance) ||
+        !heatFormInt(server->arg("stepdown"), 0, 1, stepdown) ||
+        !heatFormInt(server->arg("grip_enabled"), 0, 1, gripEnabled) ||
+        !heatFormInt(server->arg("grip_target"), 10, 50, target)) {
+      server->send(400, "application/json", "{\"ok\":false,\"err\":\"invalid_control\"}");
+      return;
+    }
+    config.stepdown = stepdown;
+    config.gripEnabled = gripEnabled;
+    config.gripTarget = target;
+    if (!heatControlValid(config)) {
+      server->send(400, "application/json", "{\"ok\":false,\"err\":\"invalid_control\"}");
+      return;
+    }
+    if (config.stepdown && !hControl.stepdown && hStepdownOutput < 0) {
+      server->send(400, "application/json", "{\"ok\":false,\"err\":\"stepdown_required\"}");
+      return;
+    }
+    if (config.gripEnabled && !hControl.gripEnabled && hSensors[HEAT_GRIP].pin < 0) {
+      server->send(400, "application/json", "{\"ok\":false,\"err\":\"grip_sensor_required\"}");
+      return;
+    }
+    Preferences p;
+    if (!p.begin(HEAT_NS, false) ||
+        p.putBytes("heatcontrol", &config, sizeof(config)) != sizeof(config)) {
+      server->send(500, "application/json", "{\"ok\":false,\"err\":\"save_failed\"}");
+      return;
+    }
+    p.end();
+    if (config.stepdown != hControl.stepdown) {
+      heatWritePct(0);
+      heatSetStepdown(false);
+    }
+    if (config.gripEnabled != hControl.gripEnabled || config.gripTarget != hControl.gripTarget) {
+      hGripAtTarget = false;
+      hTestUntil = 0;
+    }
+    hControl = config;
     heatRecalcNow();
     server->send(200, "application/json", String("{\"ok\":true,\"heat\":") + heatStatusJson() + "}");
   });
@@ -1077,7 +1274,7 @@ void heatSetup(WebServer *server) {
       server->send(400, "application/json", "{\"ok\":false,\"err\":\"invalid_profile\"}");
       return;
     }
-    if (profile.enabled && (hSensorConfig.pin < 0 || hSensorConfig.forGrip)) {
+    if (profile.enabled && hSensors[HEAT_OUTDOOR].pin < 0) {
       server->send(400, "application/json", "{\"ok\":false,\"err\":\"outdoor_sensor_required\"}");
       return;
     }
@@ -1104,35 +1301,36 @@ void heatSetup(WebServer *server) {
     int    oldPin = hPin, oldFreq = hFreq, oldMode = hMode;
     bool   oldInv = hInvert;
 
-    int stepdownPin = hStepdownPin, pwmPin = hPin, sensorPin = hSensorConfig.pin;
+    auto legacyRole = heatLegacySensor();
+    HeatSensorConfig sensors[HEAT_SENSOR_COUNT] = {hSensors[HEAT_OUTDOOR], hSensors[HEAT_GRIP]};
+    int stepdownPin = hStepdownPin, pwmPin = hPin;
     if (heatJsonInt(b, "stepdown_pin", v)) stepdownPin = (int)v;
     if (heatJsonInt(b, "pin", v)) pwmPin = (v < -1 || v > 48) ? -1 : (int)v;
-    if (heatJsonInt(b, "sensor_pin", v)) sensorPin = (v < -1 || v > 48) ? -1 : (int)v;
+    if (heatJsonInt(b, "sensor_pin", v)) sensors[legacyRole].pin = (v < -1 || v > 48) ? -1 : (int)v;
+    bool sensorChanged = sensors[legacyRole].pin != hSensors[legacyRole].pin;
     if (stepdownPin != hStepdownPin ||
-        (pwmPin != hPin && pwmPin == stepdownPin && stepdownPin >= 0) ||
-        (sensorPin != hSensorConfig.pin && sensorPin == stepdownPin && stepdownPin >= 0)) {
-      String error = heatStepdownPinProblem(stepdownPin, pwmPin, sensorPin);
+        (pwmPin != hPin && pwmPin == stepdownPin && stepdownPin >= 0)) {
+      String error = heatStepdownPinProblem(stepdownPin, pwmPin, sensors);
       if (error.length()) {
         server->send(400, "application/json",
                      "{\"ok\":false,\"err\":\"Stepdown GPIO " + String(stepdownPin) + ": " + error + "\"}");
         return;
       }
     }
-    if (sensorPin != hSensorConfig.pin || (pwmPin != hPin && pwmPin == sensorPin)) {
-      String error = heatSensorPinProblem(sensorPin, pwmPin, stepdownPin);
+    if (sensorChanged || (pwmPin != hPin && heatSensorUsesPin(pwmPin))) {
+      String error = heatSensorPairProblem(sensors, pwmPin, stepdownPin);
       if (error.length()) {
         server->send(400, "application/json",
-                     "{\"ok\":false,\"err\":\"DS18B20 GPIO " + String(sensorPin) + ": " + error + "\"}");
+                     "{\"ok\":false,\"err\":\"" + error + "\"}");
         return;
       }
     }
-    if (sensorPin != hSensorConfig.pin) {
-      HeatSensorConfig config = hSensorConfig;
-      config.pin = sensorPin;
-      if (!heatSaveSensorConfig(config)) {
+    if (sensorChanged) {
+      if (!heatSaveSensors(sensors)) {
         server->send(500, "application/json", "{\"ok\":false,\"err\":\"Sensor konnte nicht gespeichert werden\"}");
         return;
       }
+      if (legacyRole == HEAT_GRIP) hGripAtTarget = false;
     }
     if (stepdownPin != hStepdownPin) {
       Preferences p;
@@ -1141,6 +1339,7 @@ void heatSetup(WebServer *server) {
         return;
       }
       p.end();
+      if (hControl.stepdown) heatWritePct(0);
       hStepdownPin = stepdownPin;
     }
 
@@ -1165,7 +1364,10 @@ void heatSetup(WebServer *server) {
     // am alten Pin der letzte Pegel und am neuen fuer einen Moment der
     // falsche.
     if (hPin != oldPin || hFreq != oldFreq || hInvert != oldInv || hMode != oldMode) {
+      bool newInv = hInvert;
+      hInvert = oldInv;
       heatDetach();
+      hInvert = newInv;
     }
     heatApplyStepdown();
     hPinError = heatPinProblem(hPin);
@@ -1188,13 +1390,11 @@ void heatSetup(WebServer *server) {
       server->send(400, "application/json", "{\"ok\":false}");
       return;
     }
-    heatApplyStepdown();
-    if (hStepdownOutput < 0) {
+    if (hControl.stepdown || hStepdownOutput < 0) {
       server->send(409, "application/json", "{\"ok\":false}");
       return;
     }
-    digitalWrite(hStepdownOutput, on ? HIGH : LOW);
-    hStepdownOn = on;
+    heatSetStepdown(on);
     server->send(200, "application/json",
                  String("{\"ok\":true,\"heat\":") + heatStatusJson() + "}");
   });
@@ -1232,6 +1432,12 @@ void heatSetup(WebServer *server) {
     if (hTempProfile.enabled && heatTempLevel(millis()) <= 0) {
       server->send(409, "application/json",
                    String("{\"ok\":false,\"err\":\"Außenprofil schaltet die Heizung ab\",\"heat\":")
+                   + heatStatusJson() + "}");
+      return;
+    }
+    if (heatGripBlock(millis()) || (hControl.stepdown && hStepdownOutput < 0)) {
+      server->send(409, "application/json",
+                   String("{\"ok\":false,\"err\":\"Griffregelung oder Stepdown sperrt den Testlauf\",\"heat\":")
                    + heatStatusJson() + "}");
       return;
     }
