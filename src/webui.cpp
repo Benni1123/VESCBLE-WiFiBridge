@@ -795,25 +795,6 @@ static bool usesGithubUpdate() {
          cfg_update_url == GITHUB_RELEASE_URL "/latest/download/firmware.bin";
 }
 
-static String resolveGithubRelease() {
-  WiFiClientSecure client;
-  client.setInsecure();
-  HTTPClient http;
-  http.setConnectTimeout(8000);
-  http.setTimeout(12000);
-  if (!http.begin(client, GITHUB_RELEASE_URL "/latest")) return "";
-  const char *headers[] = {"Location"};
-  http.collectHeaders(headers, 1);
-  int code = http.sendRequest("HEAD");
-  String location = http.header("Location");
-  http.end();
-  const char prefix[] = GITHUB_RELEASE_URL "/tag/";
-  if (code < 300 || code >= 400 || !location.startsWith(prefix)) return "";
-  String tag = location.substring(sizeof(prefix) - 1);
-  if (tag.isEmpty()) return "";
-  return GITHUB_RELEASE_URL "/download/" + tag + "/";
-}
-
 static bool downloadGithubAsset(const String &release, const char *name,
                                 uint8_t *filesystem, size_t capacity,
                                 const esp_partition_t *app, String &error) {
@@ -1004,12 +985,7 @@ static bool parseReleaseVersion(const String &version, unsigned long (&parts)[3]
 }
 
 static void checkGithubUpdate() {
-  String release = resolveGithubRelease();
-  if (release.isEmpty()) {
-    updateState.error = "Could not resolve latest GitHub release";
-    return;
-  }
-  String candidate = fetchUpdateVersion(release + "version.txt", updateState.error);
+  String candidate = fetchUpdateVersion(DEFAULT_VERSION_URL, updateState.error);
   if (updateState.error.length()) {
     updateState.error = "version.txt: " + updateState.error;
     return;
@@ -1025,6 +1001,9 @@ static void checkGithubUpdate() {
     if (available[i] > installed[i]) break;
   }
 
+  // The release workflow uses the contents of version.txt as the tag.
+  // Pin the web version and both installation assets to that same release.
+  String release = GITHUB_RELEASE_URL "/download/" + candidate + "/";
   String webVersion = fetchGithubWebVersion(release, updateState.error);
   if (updateState.error.length()) return;
   updateState.availableVersion = candidate;
